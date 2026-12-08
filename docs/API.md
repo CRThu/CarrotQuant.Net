@@ -45,11 +45,12 @@ public static class SessionConfigLoader
 - **`SessionConfig`**: 顶层聚合配置四大支柱：`EngineConfig Engine`、`BrokerConfig Broker`、`DataConfig Data` 与可选的 `PipelineConfiguration? Pipeline`。
 - **`EngineConfig`**: 引擎自身参数：`Mode` (`backtest`/`living`)、`StartDate` (DateTime?)、`EndDate` (DateTime?)。
 - **`BrokerConfig`**: `InitialCash` (double)、`SettleDays` (int: 0 即 T+0, 1 即 T+1)、`AllowShort` (bool)、`FeeRate` (double)、`MinFee` (double)、`Slippage` (double)、`VolumeLimit` (double)、`CheckLimit` (bool)、`CancelPendingOrdersOnDailyClose` (bool)、`Multiplier` (double)、`MarginRate` (double)、`OnLiquidation` (Action<string, decimal, ExecutionReport>?)，对称覆盖 Hook，以及内置静态市场预设（`Universal`, `AStock`, `Futures`, `Crypto`）。
-- **`DataConfig`**: `Root` (string)、`Timeseries` (`List<TimeseriesConfig>`)、`Events` (`List<EventStreamConfig>`)、`Fields` (`List<FieldTableConfig>`)、`Adjust` (`AdjustmentConfig`)。
-- **`AdjustmentConfig`**: `Mode` (`AdjustmentMode`: `None` / `Post`)、`TableId` (string: 默认 "adjustments")、`FactorField` (string: 默认 "back_adj_factor")、`PriceFields` (`List<string>`: 默认 ["open", "high", "low", "close"])、`Cache` (bool: 默认 true)。
-- **`TimeseriesConfig`**: `TableId` (string)、`Fields` (`List<string>?`)、`TimeZone` (string?)、`Cache` (bool)、`PageSize` (int)、`Refresh` (`CacheRefreshMode`: `Lazy` / `Auto` / `Force`)、`Compression` (`CacheCompression`: `Lz4` / `None`)、`CommitBatchSize` (int)、`MaxPages` (int)、`Prefetch` (bool)、`NullableFields` (`List<string>?`)。
-- **`EventStreamConfig`**: `Name` (string)、`TableId` (string)、`Fields` (`List<string>?`)、`TimeZone` (string?)、`NullableFields` (`List<string>?`)。
-- **`FieldTableConfig`**: `Name` (string)、`TableId` (string)、`KeyColumn` (string?)、`ValueColumns` (`List<string>?`)、`NullableFields` (`List<string>?`)。
+- **`DataConfig`**: `Mounts` (`List<string>`)、`Cache` (`CacheConfig`)、`Timeseries` (`List<TimeseriesConfig>`)、`Events` (`List<EventStreamConfig>`)、`Fields` (`List<FieldTableConfig>`)、`Adjust` (`AdjustmentConfig`)。
+- **`CacheConfig`**: `Enabled` (bool: 默认 true)、`Dir` (string: 默认 `".cache"`)、`Refresh` (`CacheRefreshMode`: `Lazy` / `Auto` / `Force`)、`Compression` (`CacheCompression`: `Lz4` / `None`)、`ChunkMb` (int: 默认 `64`)、`MaxChunks` (int: 默认 `4`)、`CommitBatchSize` (int: 默认 `64`)、`Prefetch` (bool: 默认 true)。
+- **`AdjustmentConfig`**: `Mode` (`AdjustmentMode`: `None` / `Post`)、`TableId` (string: 默认 "adjustments")、`FactorField` (string: 默认 "back_adj_factor")、`PriceFields` (`List<string>`: 默认 ["open", "high", "low", "close"])。
+- **`TimeseriesConfig`**: `TableId` (string)、`Fields` (`List<string>?`)、`Primary` (bool)、`TimeOffset` (string?)、`TimeZone` (string?)、`RequiredFields` (`List<string>?`)。
+- **`EventStreamConfig`**: `Name` (string)、`TableId` (string)、`Fields` (`List<string>?`)、`TimeZone` (string?)、`RequiredFields` (`List<string>?`)。
+- **`FieldTableConfig`**: `Name` (string)、`TableId` (string)、`KeyColumn` (string?)、`ValueColumns` (`List<string>?`)、`RequiredFields` (`List<string>?`)。
 
 > 详细参数字典、类型、默认值与必填约束详见 [配置参数全量字典 (configuration.md)](configuration.md#二配置参数全量字典-parameter-reference)。
 
@@ -59,7 +60,7 @@ public static class SessionConfigLoader
 SessionConfig config = SessionConfig.Load("configs/strategy_cta.yaml");
 
 Console.WriteLine($"回测模式: {config.Engine.Mode}, 初始资金: {config.Broker.InitialCash}, 结算: T+{config.Broker.SettleDays}");
-Console.WriteLine($"数据根目录: {config.Data.Root}");
+Console.WriteLine($"数据挂载点: {string.Join(", ", config.Data.Mounts)}");
 ```
 
 ### 3. YAML 配置范例
@@ -79,7 +80,8 @@ broker:
   slippage: 0.001             # 滑点
 
 data:
-  root: "./data"              # 数据存储根目录
+  mounts:                     # 数据存储挂载点列表
+    - "./data"
   timeseries:
     - table_id: "ashare.kline.1m.raw.custom"
       fields: ["open", "high", "low", "close", "volume"]
@@ -116,7 +118,8 @@ data:
   ```
 - **共享数据配置文件 (`shared/data.yaml`)**:
   ```yaml
-  root: "../data_store"
+  mounts:
+    - "../data_store"
   timeseries:
     - table_id: "ashare.kline.1m.raw.custom"
       fields: ["open", "close", "volume"]
@@ -138,7 +141,7 @@ data:
 ## 二、存储调度与数据物理层 (Abstraction.Data & Data)
 
 ### 1. IStorageResolver 与 StorageResolver
-数据区物理存储调度与元数据注册中心单一内核，负责管理指定 `StorageRoot` 内的多表元数据解析缓存、物理文件寻址与 Hive 年月分区动态剪枝。
+数据区物理存储调度与元数据注册中心单一内核，负责管理多挂载点 (`Mounts`) 内的多表元数据解析缓存、`metadata.json["table_id"]` 逻辑表映射、物理文件寻址与 Hive 年/月/日三级分区动态剪枝。
 
 ```csharp
 namespace CarrotBacktesting.NET.Abstraction.Data;
@@ -160,7 +163,8 @@ public sealed class TableMetadata
     public StorageLayout Layout { get; }
     public TableCategory Category { get; }
     public PartitionMode Partition { get; }
-    public IReadOnlySet<string> NullableFields { get; }
+    public string? TimeZone { get; }
+    public IReadOnlyDictionary<string, string> Attrs { get; }
     public IReadOnlyList<string> FieldNames { get; }
     public IReadOnlyDictionary<string, Type> FieldTypes { get; }
     public string FileExtension => Format == StorageFormat.Parquet ? "parquet" : "csv";
@@ -172,7 +176,7 @@ public sealed class TableMetadata
 /// </summary>
 public interface IStorageResolver
 {
-    string StorageRoot { get; }
+    IReadOnlyList<string> Mounts { get; }
     bool HasTable(string tableId);
     
     /// <summary>
@@ -183,6 +187,10 @@ public interface IStorageResolver
     /// <summary>
     /// 基于表 ID 解析物理数据文件列表，支持按代码路由与起止日期分区剪枝。
     /// </summary>
+    IReadOnlyList<string> ResolvePhysicalFiles(string tableId, string? symbol = null, MarketTime? startDate = null, MarketTime? endDate = null);
+    IReadOnlyList<string> ResolvePhysicalFiles(TableMetadata metadata, string? symbol = null, MarketTime? startDate = null, MarketTime? endDate = null);
+    void ClearCache(string? tableId = null);
+}
     IReadOnlyList<string> ResolvePhysicalFiles(
         string tableId, 
         string? symbol = null, 
@@ -242,11 +250,11 @@ public interface IMarketMetadata
   ```
 - **`TimeseriesSourceBase`**: 抽象基类（模板方法模式），收敛参数边界检查、ArrayPool 内存池租借与自适应翻倍扩容、时间戳排序、以及 `MarketDataAligner.AlignAndFill` 全局交易日历投射与 NaN 哨兵填充管线。
   - `CsvTimeseriesSource`: 继承基类，遵循 `PartitionMode.Symbol` 强制规范（`{symbol}.csv`），标的代码 100% 权威绑定物理文件名，基于 Sylvan.Data.Csv 流式解析提供高性能无装箱行提取。
-  - `ParquetTimeseriesSource`: 继承基类，基于 Parquet 列式存储与 YearCache 列缓存提供列切片按需提取。
+  - `ParquetTimeseriesSource`: 继承基类，采用流式无常驻文件池逐文件扫描建轴，并支持按块流式提取（`ReadFieldRange`）。
 - **`TimeseriesSourceFactory`**: 时序数据源工厂类，依据 `TableMetadata.Format` 强类型枚举自动派发构建对应数据源：
   ```csharp
-  // 方式一：基于物理根目录快速构建
-  ITimeseriesSource source = TimeseriesSourceFactory.Create(storageRoot, tableId);
+  // 方式一：基于挂载目录快速构建
+  ITimeseriesSource source = TimeseriesSourceFactory.Create(mount, tableId);
 
   // 方式二：基于已加载的元数据与调度器精准装配
   ITimeseriesSource source = TimeseriesSourceFactory.Create(metadata, resolver);
@@ -475,7 +483,7 @@ public sealed class TimeseriesCacheManager<T> : ITimeseriesCacheManager where T 
     public int ActivePageRowCount { get; }
     public bool IsDirty { get; }
     public int UncommittedRowCount { get; }
-    public int MaxPages { get; }
+    public int MaxChunks { get; }
     public int BaseRowIndex { get; }
     public ChunkMatrix2D<T> Matrix { get; }
 
@@ -528,28 +536,29 @@ public static class TimeseriesTableFactory
 {
     public static TimeseriesTable Create(string name, bool isPrimary, ITimeseriesSource source, TimeseriesCacheOptions? options = null, int[]? subRowMap = null, bool ownsSource = false);
     public static TimeseriesTable Create(string name, bool isPrimary, IMarketMetadata metadata, ITimeseriesSource source, TimeseriesCacheOptions? options = null, int[]? subRowMap = null, bool ownsSource = false);
-    public static TimeseriesTable Create(IStorageResolver resolver, TimeseriesConfig config, bool isPrimary, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false, int[]? subRowMap = null);
+    public static TimeseriesTable Create(IStorageResolver resolver, TimeseriesConfig config, bool isPrimary, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false, int[]? subRowMap = null, CacheConfig? globalCache = null);
 }
 
 public static class TimeseriesRegistryFactory
 {
     public static TimeseriesRegistry Create(ITimeseriesSource source, TimeseriesCacheOptions? options = null, string tableId = "primary", bool ownsSource = false);
-    public static TimeseriesRegistry Create(IStorageResolver resolver, TimeseriesConfig config, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false);
-    public static TimeseriesRegistry Create(IStorageResolver resolver, IEnumerable<TimeseriesConfig> configs, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false);
+    public static TimeseriesRegistry Create(IStorageResolver resolver, TimeseriesConfig config, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false, CacheConfig? globalCache = null);
+    public static TimeseriesRegistry Create(IStorageResolver resolver, IEnumerable<TimeseriesConfig> configs, MarketTime? startDate = null, MarketTime? endDate = null, bool isLive = false, CacheConfig? globalCache = null);
 }
 
-public sealed class TimeseriesCacheOptions
+public sealed record TimeseriesCacheOptions
 {
-    public string? StorageRoot { get; init; }
-    public bool EnableCache { get; init; } = true;
-    public int PageSize { get; init; } = 4096;
-    public CacheRefreshMode RefreshMode { get; init; } = CacheRefreshMode.Auto;
+    public string CacheDir { get; init; } = "";
+    public bool EnableCache { get; init; } = false;
+    public int ChunkMb { get; init; } = 64;
+    public CacheRefreshMode RefreshMode { get; init; } = CacheRefreshMode.Lazy;
     public CacheCompression Compression { get; init; } = CacheCompression.Lz4;
-    public int CommitBatchSize { get; init; } = 1000;
-    public int MaxPages { get; init; } = 4;
+    public int CommitBatchSize { get; init; } = 64;
+    public int MaxChunks { get; init; } = 4;
     public bool Prefetch { get; init; } = true;
     public bool IsLive { get; init; } = false;
     public static TimeseriesCacheOptions Default { get; } = new();
+    public int ResolveChunkRows(int symbolCount, int elementBytes, int totalRows);
 }
 ```
 
@@ -714,7 +723,8 @@ namespace CarrotBacktesting.NET.Data;
 public static class FieldSourceFactory
 {
     public static IFieldTable Create(IStorageResolver resolver, string tableId, string? keyColumn = null);
-    public static IFieldTable Create(string storageRoot, string tableId, string? keyColumn = null);
+    public static IFieldTable Create(string mount, string tableId, string? keyColumn = null, IReadOnlySet<string>? requiredFields = null);
+    public static IFieldTable Create(IEnumerable<string> mounts, string tableId, string? keyColumn = null, IReadOnlySet<string>? requiredFields = null);
 }
 ```
 

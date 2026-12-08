@@ -169,6 +169,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 },
                 Data = new DataConfig
                 {
+                    Cache = new CacheConfig { Enabled = false },
                     Adjust = new AdjustmentConfig
                     {
                         Mode = AdjustmentMode.Post,
@@ -246,6 +247,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 },
                 Data = new DataConfig
                 {
+                    Cache = new CacheConfig { Enabled = false },
                     Adjust = new AdjustmentConfig
                     {
                         Mode = AdjustmentMode.Post,
@@ -271,7 +273,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 l.Contains("首日:2025-06-01") &&
                 l.Contains("首条除权:2026-05-20"));
 
-            Assert.IsTrue(hasStrictWarning, "标的产生行情前未提供复权因子（首条除权在未来），必须严格触发一一对应 Warning 告警！");
+            Assert.IsTrue(hasStrictWarning, $"标的产生行情前未提供复权因子（首条除权在未来），必须严格触发一一对应 Warning 告警！Logs: [{string.Join(" | ", logs)}]");
         }
 
         [TestMethod]
@@ -427,6 +429,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 },
                 Data = new DataConfig
                 {
+                    Cache = new CacheConfig { Enabled = false },
                     Adjust = new AdjustmentConfig
                     {
                         Mode = AdjustmentMode.Post,
@@ -769,6 +772,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 },
                 Data = new DataConfig
                 {
+                    Cache = new CacheConfig { Enabled = false },
                     Adjust = new AdjustmentConfig
                     {
                         Mode = AdjustmentMode.Post,
@@ -830,13 +834,16 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                     },
                     Data = new DataConfig
                     {
+                        Cache = new CacheConfig
+                        {
+                            Enabled = true,
+                            Dir = Path.Combine(tempDir, ".cache")
+                        },
                         Adjust = new AdjustmentConfig
                         {
                             Mode = AdjustmentMode.Post,
                             TableId = "adjustments",
-                            FactorField = "back_adj_factor",
-                            Cache = true,
-                            StorageRoot = tempDir
+                            FactorField = "back_adj_factor"
                         }
                     }
                 };
@@ -849,9 +856,12 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                     Assert.AreEqual(2.5, ctx1.MarketData.ToPostPrice(0, 1.0, 0), 1e-12);
                 }
 
-                // 验证磁盘上生成了 LZ4 缓存文件
-                string cacheDir = Path.Combine(tempDir, ".cache", "adjustments");
-                Assert.IsTrue(Directory.Exists(cacheDir), "必须生成缓存表目录");
+                // 验证磁盘上生成了区间隔离的 LZ4 缓存文件
+                string adjCacheRoot = Path.Combine(tempDir, ".cache", "adjustments");
+                Assert.IsTrue(Directory.Exists(adjCacheRoot), "必须生成缓存表根目录");
+                string[] rangeDirs = Directory.GetDirectories(adjCacheRoot);
+                Assert.AreEqual(1, rangeDirs.Length, "必须生成唯一区间缓存子目录");
+                string cacheDir = rangeDirs[0];
                 Assert.IsTrue(File.Exists(Path.Combine(cacheDir, "symbols.idx")), "必须生成 symbols.idx");
                 Assert.IsTrue(File.Exists(Path.Combine(cacheDir, "time.idx")), "必须生成 time.idx");
                 Assert.IsTrue(Directory.Exists(Path.Combine(cacheDir, "back_adj_factor")), "必须生成字段缓存目录");
@@ -918,8 +928,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 {
                     Mode = AdjustmentMode.Post,
                     TableId = "adjustments",
-                    FactorField = "back_adj_factor",
-                    Cache = false
+                    FactorField = "back_adj_factor"
                 };
 
                 // 回测时序元数据从 2025-01-02 开始
@@ -1013,6 +1022,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 },
                 Data = new DataConfig
                 {
+                    Cache = new CacheConfig { Enabled = false },
                     Adjust = new AdjustmentConfig
                     {
                         Mode = AdjustmentMode.Post,
@@ -1063,13 +1073,16 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                     Engine = new EngineConfig { StartDate = new DateTime(2025, 1, 2), EndDate = new DateTime(2025, 1, 2) },
                     Data = new DataConfig
                     {
+                        Cache = new CacheConfig
+                        {
+                            Enabled = true,
+                            Dir = Path.Combine(tempDir, ".cache")
+                        },
                         Adjust = new AdjustmentConfig
                         {
                             Mode = AdjustmentMode.Post,
                             TableId = "adjustments",
-                            FactorField = "back_adj_factor",
-                            Cache = true,
-                            StorageRoot = tempDir
+                            FactorField = "back_adj_factor"
                         }
                     }
                 };
@@ -1090,13 +1103,16 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                     Engine = new EngineConfig { StartDate = new DateTime(2025, 1, 2), EndDate = new DateTime(2025, 1, 2) },
                     Data = new DataConfig
                     {
+                        Cache = new CacheConfig
+                        {
+                            Enabled = true,
+                            Dir = Path.Combine(tempDir, ".cache")
+                        },
                         Adjust = new AdjustmentConfig
                         {
                             Mode = AdjustmentMode.Post,
                             TableId = "adjustments",
-                            FactorField = "back_adj_factor",
-                            Cache = true,
-                            StorageRoot = tempDir
+                            FactorField = "back_adj_factor"
                         }
                     }
                 };
@@ -1274,5 +1290,112 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
         }
 
         #endregion
+
+        [TestMethod]
+        public void AdjustmentProvider_ExternalCache_ShouldIsolateByDateRange()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "CarrotQuant_AdjCacheScope_" + Guid.NewGuid().ToString("N"));
+            string dataDir = Path.Combine(tempDir, "data");
+            string cacheDir = Path.Combine(tempDir, "cache");
+            Directory.CreateDirectory(Path.Combine(dataDir, "adjustments"));
+
+            try
+            {
+                File.WriteAllText(Path.Combine(dataDir, "adjustments", "data.csv"), "date,symbol,back_adj_factor\n2025-01-01,sh.600000,2.0\n");
+                var resolver = new StorageResolver(dataDir);
+                var adjConfig = new AdjustmentConfig
+                {
+                    Mode = AdjustmentMode.Post,
+                    TableId = "adjustments",
+                    FactorField = "back_adj_factor"
+                };
+                var cacheConfig = new CacheConfig { Enabled = true, Dir = cacheDir };
+
+                var range1 = new List<MarketTime> { new(2025, 1, 2), new(2025, 1, 3) };
+                var range2 = new List<MarketTime> { new(2025, 2, 3), new(2025, 2, 4) };
+                var symbols = new[] { "sh.600000" };
+
+                var (mat1, _) = AdjustmentProvider.Resolve(adjConfig, new SimpleMarketMetadata(range1, symbols), resolver: resolver, cacheConfig: cacheConfig);
+                mat1?.Dispose();
+                var (mat2, _) = AdjustmentProvider.Resolve(adjConfig, new SimpleMarketMetadata(range2, symbols), resolver: resolver, cacheConfig: cacheConfig);
+                mat2?.Dispose();
+
+                Assert.IsTrue(Directory.Exists(Path.Combine(cacheDir, "adjustments", "20250102_20250103")));
+                Assert.IsTrue(Directory.Exists(Path.Combine(cacheDir, "adjustments", "20250203_20250204")));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [TestMethod]
+        public void MarketDataProvider_AttrsAdjGuard_BlocksDoubleAdjustmentAndAllowsMissingOrRaw()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"adj_guard_{Guid.NewGuid():N}");
+            try
+            {
+                // 1. 已后复权表（attrs.adj = "post"）开启 AdjustmentMode.Post 必须拦截抛错
+                string postTableDir = Path.Combine(tempDir, "ashare.kline.1d.post");
+                Directory.CreateDirectory(postTableDir);
+                File.WriteAllText(Path.Combine(postTableDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.kline.1d.post",
+                  "category": "timeseries",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "symbol",
+                  "timezone": "Asia/Shanghai",
+                  "attrs": { "adj": "post" },
+                  "schema": { "symbol": "String", "datetime": "String", "close": "Float64" }
+                }
+                """);
+                File.WriteAllText(Path.Combine(postTableDir, "sh.600000.csv"), "datetime,close\n2025-01-02,10.0\n");
+
+                // 2. 未标注 attrs 的表允许安全放行（不报错）
+                string plainTableDir = Path.Combine(tempDir, "ashare.kline.1d.plain");
+                Directory.CreateDirectory(plainTableDir);
+                File.WriteAllText(Path.Combine(plainTableDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.kline.1d.plain",
+                  "category": "timeseries",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "symbol",
+                  "schema": { "symbol": "String", "datetime": "String", "close": "Float64" }
+                }
+                """);
+                File.WriteAllText(Path.Combine(plainTableDir, "sh.600000.csv"), "datetime,close\n2025-01-02,10.0\n");
+
+                var adjDir = Path.Combine(tempDir, "adjustments");
+                Directory.CreateDirectory(adjDir);
+                File.WriteAllText(Path.Combine(adjDir, "metadata.json"), """
+                {
+                  "table_id": "adjustments",
+                  "category": "event",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "none",
+                  "schema": { "symbol": "String", "datetime": "String", "back_adj_factor": "Float64" }
+                }
+                """);
+                File.WriteAllText(Path.Combine(adjDir, "data.csv"), "symbol,datetime,back_adj_factor\nsh.600000,2025-01-02,2.0\n");
+
+                var resolver = new StorageResolver(tempDir);
+                var adjConfig = new AdjustmentConfig { Mode = AdjustmentMode.Post, TableId = "adjustments", FactorField = "back_adj_factor" };
+
+                using var postReg = TimeseriesRegistryFactory.Create(resolver, new TimeseriesConfig { TableId = "ashare.kline.1d.post", Primary = true });
+                Assert.ThrowsException<InvalidOperationException>(() =>
+                    new MarketDataProvider(postReg, adjConfig, resolver: resolver));
+
+                using var plainReg = TimeseriesRegistryFactory.Create(resolver, new TimeseriesConfig { TableId = "ashare.kline.1d.plain", Primary = true });
+                var okProvider = new MarketDataProvider(plainReg, adjConfig, resolver: resolver);
+                Assert.AreEqual(20.0, okProvider.GetLatestClose(0, 0, PriceMode.Post), 1e-9);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }

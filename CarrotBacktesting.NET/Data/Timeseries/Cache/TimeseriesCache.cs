@@ -56,7 +56,7 @@ namespace CarrotBacktesting.NET.Data
         /// <summary>
         /// 初始化时序持久化存储门面管理器。
         /// </summary>
-        /// <param name="storeRoot">物理存储根目录（例如 {storage_root}/.cache 或表级存储目录）</param>
+        /// <param name="storeRoot">物理存储根目录（如外置缓存目录 `.cache`）</param>
         /// <param name="tableId">时序表唯一标识符</param>
         /// <param name="pageSize">分页行数大小，默认为 4096</param>
         /// <param name="compression">压缩格式，支持 Lz4（默认）与 None（无压缩裸块）</param>
@@ -165,9 +165,10 @@ namespace CarrotBacktesting.NET.Data
             string fieldName,
             IReadOnlyList<string> expectedSymbols,
             Type expectedType,
-            out TimeseriesMetadata? metadata)
+            out TimeseriesMetadata? metadata,
+            IReadOnlyList<MarketTime>? expectedDates = null)
         {
-            return GetFieldStore(fieldName).IsCompatible(expectedSymbols, expectedType, out metadata);
+            return GetFieldStore(fieldName).IsCompatible(expectedSymbols, expectedType, out metadata, expectedDates);
         }
 
         /// <inheritdoc />
@@ -195,6 +196,16 @@ namespace CarrotBacktesting.NET.Data
             IReadOnlyList<MarketTime> tradeDates) where T : unmanaged
         {
             GetFieldStore(fieldName).WriteMatrix(matrix, symbols, tradeDates);
+        }
+
+        /// <inheritdoc />
+        public void WriteFromSource<T>(
+            string fieldName,
+            ITimeseriesSource source,
+            IReadOnlyList<string> symbols,
+            IReadOnlyList<MarketTime> tradeDates) where T : unmanaged
+        {
+            GetFieldStore(fieldName).WriteFromSource<T>(source, symbols, tradeDates);
         }
 
         /// <inheritdoc />

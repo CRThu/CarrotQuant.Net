@@ -10,9 +10,9 @@ namespace CarrotBacktesting.NET.Abstraction.Data
     public interface IStorageResolver
     {
         /// <summary>
-        /// 数据区存储根目录完整物理路径。
+        /// 按优先级排序的所有数据挂载点物理路径列表。
         /// </summary>
-        string StorageRoot { get; }
+        IReadOnlyList<string> Mounts { get; }
 
         /// <summary>
         /// 检查数据区内是否存在指定表 ID 的数据目录或元数据。

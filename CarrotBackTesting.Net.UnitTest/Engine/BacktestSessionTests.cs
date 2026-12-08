@@ -199,14 +199,14 @@ public class BacktestSessionTests
             Broker = new BrokerConfig { InitialCash = 100000 },
             Data = new DataConfig
             {
-                Root = csvRoot,
+                Mounts = new List<string> { csvRoot },
+                Cache = new CacheConfig { Enabled = false },
                 Timeseries = new List<TimeseriesConfig>
                 {
                     new()
                     {
                         TableId = "ashare.kline.1d.raw.baostock",
-                        Fields = new List<string> { "close", "volume" },
-                        Cache = false
+                        Fields = new List<string> { "close", "volume" }
                     }
                 }
             }
@@ -241,7 +241,8 @@ public class BacktestSessionTests
             broker:
               initial_cash: 200000.0
             data:
-              root: "{csvRoot}"
+              mounts:
+                - "{csvRoot}"
               timeseries:
                 - table_id: ashare.kline.1d.raw.baostock
                   fields:
@@ -326,7 +327,7 @@ public class BacktestSessionTests
                 .Build();
 
             Assert.IsNotNull(session);
-            Assert.AreEqual(tempDir, session.Config.Data.Root);
+            Assert.AreEqual(tempDir, session.Config.Data.Mounts[0]);
             Assert.AreEqual(new MarketTime(2021, 1, 1), session.Config.Engine.StartDate);
             Assert.AreEqual(new MarketTime(2021, 12, 31), session.Config.Engine.EndDate);
             Assert.AreEqual(500_000.0, session.Config.Broker.InitialCash);
@@ -364,28 +365,38 @@ public class BacktestSessionTests
                 .WithData(tempDir, new MarketTime(2025, 1, 1), new MarketTime(2025, 1, 5))
                 .WithTimeseries(mockTs);
             var session1 = builder1.Build();
-            Assert.AreEqual(tempDir, session1.Config.Data.Root);
+            Assert.AreEqual(tempDir, session1.Config.Data.Mounts[0]);
             Assert.AreEqual(new MarketTime(2025, 1, 1), session1.Config.Engine.StartDate);
             Assert.AreEqual(new MarketTime(2025, 1, 5), session1.Config.Engine.EndDate);
 
-            // 2. 测试 WithStorageRoot 与 WithPeriod(string, string)
+            // 2. 测试 WithMounts 与 WithPeriod(string, string)
             var builder2 = BacktestSession.Create()
-                .WithStorageRoot(tempDir)
+                .WithMounts(tempDir)
                 .WithPeriod("2025-01-02", "2025-01-08")
                 .WithTimeseries(mockTs);
             var session2 = builder2.Build();
-            Assert.AreEqual(tempDir, session2.Config.Data.Root);
+            Assert.AreEqual(tempDir, session2.Config.Data.Mounts[0]);
             Assert.AreEqual(new MarketTime(2025, 1, 2), session2.Config.Engine.StartDate);
             Assert.AreEqual(new MarketTime(2025, 1, 8), session2.Config.Engine.EndDate);
 
-            // 3. 测试 WithPeriod(MarketTime, MarketTime)
+            // 3. 测试 WithMounts 多挂载与 WithData(IEnumerable<string>, ...)
             var builder3 = BacktestSession.Create()
-                .WithStorageRoot(tempDir)
+                .WithMounts(new List<string> { tempDir, tempDir })
                 .WithPeriod(new MarketTime(2025, 1, 3), new MarketTime(2025, 1, 7))
                 .WithTimeseries(mockTs);
             var session3 = builder3.Build();
+            Assert.AreEqual(2, session3.Config.Data.Mounts.Count);
             Assert.AreEqual(new MarketTime(2025, 1, 3), session3.Config.Engine.StartDate);
             Assert.AreEqual(new MarketTime(2025, 1, 7), session3.Config.Engine.EndDate);
+
+            var builder3b = BacktestSession.Create()
+                .WithData(new[] { tempDir }, "2025-01-03", "2025-01-07")
+                .WithTimeseries(mockTs);
+            Assert.AreEqual(1, builder3b.Build().Config.Data.Mounts.Count);
+
+            // 验证 StorageResolver 空/null 参数防线
+            Assert.ThrowsException<ArgumentNullException>(() => new CarrotBacktesting.NET.Data.StorageResolver((IEnumerable<string>)null!));
+            Assert.ThrowsException<ArgumentException>(() => new CarrotBacktesting.NET.Data.StorageResolver(Array.Empty<string>()));
 
             // 4. 测试未配置 Timeseries 且无 customTimeseries 时的默认 daily 回退装配
             string dailyDir = System.IO.Path.Combine(tempDir, "daily");
@@ -408,7 +419,7 @@ public class BacktestSessionTests
             2025-01-02,10.0
             """);
 
-            var builder4 = BacktestSession.Create().WithStorageRoot(tempDir);
+            var builder4 = BacktestSession.Create().WithMounts(tempDir);
             var session4 = builder4.Build();
             Assert.AreEqual(1, session4.Config.Data.Timeseries.Count);
             Assert.AreEqual("daily", session4.Config.Data.Timeseries[0].TableId);

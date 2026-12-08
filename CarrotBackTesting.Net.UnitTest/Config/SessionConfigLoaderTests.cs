@@ -41,7 +41,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 broker:
                   initial_cash: 500000.0
                 data:
-                  root: "./my_data"
+                  mounts:
+                    - "./my_data"
                   timeseries:
                     - table_id: ashare.kline.1m.raw.custom
                       fields:
@@ -65,7 +66,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             Assert.IsNotNull(config.Data);
             string expectedRoot = Path.GetFullPath(Path.Combine(_tempDir, "my_data"));
-            Assert.AreEqual(expectedRoot, config.Data.Root);
+            Assert.AreEqual(expectedRoot, config.Data.Mounts[0]);
 
             Assert.AreEqual(1, config.Data.Timeseries.Count);
             Assert.AreEqual("ashare.kline.1m.raw.custom", config.Data.Timeseries[0].TableId);
@@ -85,7 +86,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             string dataYamlPath = Path.Combine(sharedDir, "data.yaml");
             File.WriteAllText(dataYamlPath, """
-                root: "../data_store"
+                mounts:
+                  - "../data_store"
                 timeseries:
                   - table_id: ashare.kline.1d.raw.baostock
                 events:
@@ -111,7 +113,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             Assert.IsNotNull(config.Data);
             string expectedRoot = Path.GetFullPath(Path.Combine(sharedDir, "../data_store"));
-            Assert.AreEqual(expectedRoot, config.Data.Root);
+            Assert.AreEqual(expectedRoot, config.Data.Mounts[0]);
 
             Assert.AreEqual(1, config.Data.Timeseries.Count);
             Assert.AreEqual("ashare.kline.1d.raw.baostock", config.Data.Timeseries[0].TableId);
@@ -130,7 +132,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             string dataYamlPath = Path.Combine(sharedDir, "data_wrapped.yaml");
             File.WriteAllText(dataYamlPath, """
                 data:
-                  root: "../data_store"
+                  mounts:
+                    - "../data_store"
                   timeseries:
                     - table_id: "ashare.kline.1d.raw.baostock"
                 """);
@@ -146,7 +149,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             Assert.IsNotNull(config.Data);
             string expectedRoot = Path.GetFullPath(Path.Combine(sharedDir, "../data_store"));
-            Assert.AreEqual(expectedRoot, config.Data.Root);
+            Assert.AreEqual(expectedRoot, config.Data.Mounts[0]);
             Assert.AreEqual(1, config.Data.Timeseries.Count);
         }
 
@@ -187,7 +190,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             string dataYamlPath = Path.Combine(sharedDir, "data.yaml");
             File.WriteAllText(dataYamlPath, """
-                root: "../data_store"
+                mounts:
+                  - "../data_store"
                 timeseries:
                   - table_id: ashare.kline.1d.raw.baostock
                 """);
@@ -204,7 +208,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             Assert.IsNotNull(config.Data);
             string expectedRoot = Path.GetFullPath(Path.Combine(sharedDir, "../data_store"));
-            Assert.AreEqual(expectedRoot, config.Data.Root);
+            Assert.AreEqual(expectedRoot, config.Data.Mounts[0]);
             Assert.AreEqual(1, config.Data.Timeseries.Count);
         }
 
@@ -217,7 +221,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             string absRoot = Path.Combine(_tempDir, "absolute_root").Replace('\\', '/');
             string dataYamlPath = Path.Combine(sharedDir, "data.yaml");
             File.WriteAllText(dataYamlPath, $"""
-                root: "{absRoot}"
+                mounts:
+                  - "{absRoot}"
                 timeseries:
                   - table_id: ashare.kline.1d.raw.baostock
                 """);
@@ -232,7 +237,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             var config = SessionConfigLoader.Load(mainConfigPath);
 
             Assert.IsNotNull(config.Data);
-            Assert.AreEqual(Path.GetFullPath(absRoot), config.Data.Root);
+            Assert.AreEqual(Path.GetFullPath(absRoot), config.Data.Mounts[0]);
         }
 
         [TestMethod]
@@ -252,7 +257,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             Assert.AreEqual("backtest", config.Engine.Mode);
             Assert.AreEqual(800000.0, config.Broker.InitialCash);
             Assert.IsNotNull(config.Data);
-            Assert.AreEqual(string.Empty, config.Data.Root);
+            Assert.AreEqual(0, config.Data.Mounts.Count);
             Assert.AreEqual(0, config.Data.Timeseries.Count);
             Assert.AreEqual(0, config.Data.Events.Count);
         }
@@ -280,7 +285,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 engine:
                   mode: backtest
                 data:
-                  root: "./data"
+                  mounts:
+                    - "./data"
                   timeseries:
                     - table_id: ashare.kline.1d.raw.baostock
                 """);
@@ -290,10 +296,10 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             Assert.AreEqual(1, config.Data.Timeseries.Count);
             var ts = config.Data.Timeseries[0];
             Assert.AreEqual("ashare.kline.1d.raw.baostock", ts.TableId);
-            Assert.IsTrue(ts.Cache, "Cache 默认值应为 true");
-            Assert.AreEqual(4096, ts.PageSize, "PageSize 默认值应为 4096");
-            Assert.AreEqual(CacheRefreshMode.Lazy, ts.Refresh, "Refresh 默认值应为 Lazy");
-            Assert.AreEqual(CacheCompression.Lz4, ts.Compression, "Compression 默认值应为 Lz4");
+            Assert.IsTrue(config.Data.Cache.Enabled, "Cache 默认值应为 true");
+            Assert.AreEqual(CacheRefreshMode.Lazy, config.Data.Cache.Refresh, "Refresh 默认值应为 Lazy");
+            Assert.AreEqual(CacheCompression.Lz4, config.Data.Cache.Compression, "Compression 默认值应为 Lz4");
+            Assert.IsTrue(config.Data.Cache.Prefetch, "Prefetch 默认值应为 true");
         }
 
         [TestMethod]
@@ -304,37 +310,27 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 engine:
                   mode: backtest
                 data:
-                  root: "./data"
+                  mounts:
+                    - "./data"
+                  cache:
+                    enabled: false
+                    refresh: auto
+                    compression: none
+                    chunk_mb: 128
+                    prefetch: false
                   timeseries:
                     - table_id: ashare.kline.1m.raw.custom
-                      cache: false
-                      page_size: 1024
-                      refresh: auto
-                      compression: none
                     - table_id: ashare.kline.1d.raw.baostock
-                      cache: true
-                      page_size: 8192
-                      refresh: force
-                      compression: lz4
                 """);
 
             var config = SessionConfigLoader.Load(configPath);
 
             Assert.AreEqual(2, config.Data.Timeseries.Count);
-            
-            var ts0 = config.Data.Timeseries[0];
-            Assert.AreEqual("ashare.kline.1m.raw.custom", ts0.TableId);
-            Assert.IsFalse(ts0.Cache);
-            Assert.AreEqual(1024, ts0.PageSize);
-            Assert.AreEqual(CacheRefreshMode.Auto, ts0.Refresh);
-            Assert.AreEqual(CacheCompression.None, ts0.Compression);
-
-            var ts1 = config.Data.Timeseries[1];
-            Assert.AreEqual("ashare.kline.1d.raw.baostock", ts1.TableId);
-            Assert.IsTrue(ts1.Cache);
-            Assert.AreEqual(8192, ts1.PageSize);
-            Assert.AreEqual(CacheRefreshMode.Force, ts1.Refresh);
-            Assert.AreEqual(CacheCompression.Lz4, ts1.Compression);
+            Assert.IsFalse(config.Data.Cache.Enabled);
+            Assert.AreEqual(CacheRefreshMode.Auto, config.Data.Cache.Refresh);
+            Assert.AreEqual(CacheCompression.None, config.Data.Cache.Compression);
+            Assert.AreEqual(128, config.Data.Cache.ChunkMb);
+            Assert.IsFalse(config.Data.Cache.Prefetch);
         }
 
         [TestMethod]
@@ -345,7 +341,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 engine:
                   mode: backtest
                 data:
-                  root: "./data"
+                  mounts:
+                    - "./data"
                   fields:
                     - name: industry
                       table_id: ashare.industry.eastmoney
@@ -399,10 +396,11 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 },
                 Data = new DataConfig
                 {
-                    Root = _tempDir,
+                    Mounts = new List<string> { _tempDir },
+                    Cache = new CacheConfig { Enabled = true, Compression = CacheCompression.Lz4 },
                     Timeseries =
                     [
-                        new() { TableId = "ashare.kline.1d.raw.baostock", Cache = true, PageSize = 4096, Compression = CacheCompression.Lz4 }
+                        new() { TableId = "ashare.kline.1d.raw.baostock" }
                     ],
                     Events =
                     [
@@ -427,7 +425,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             Assert.AreEqual(1, loaded.Data.Timeseries.Count);
             Assert.AreEqual("ashare.kline.1d.raw.baostock", loaded.Data.Timeseries[0].TableId);
-            Assert.IsTrue(loaded.Data.Timeseries[0].Cache);
+            Assert.IsTrue(loaded.Data.Cache.Enabled);
 
             Assert.AreEqual(1, loaded.Data.Events.Count);
             Assert.AreEqual("adjustments", loaded.Data.Events[0].Name);
@@ -478,16 +476,16 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 broker:
                   initial_cash: 3000000.5
                 data:
-                  root: "{Path.GetFullPath(_tempDir).Replace('\\', '/')}"
+                  mounts:
+                    - "{Path.GetFullPath(_tempDir).Replace('\\', '/')}"
+                  cache:
+                    enabled: true
+                    refresh: auto
+                    compression: none
+                    commit_batch_size: 32
+                    prefetch: true
                   timeseries:
                     - table_id: ashare.kline.1d.raw.baostock
-                      cache: true
-                      page_size: 2048
-                      refresh: auto
-                      compression: none
-                      commit_batch_size: 32
-                      max_pages: 8
-                      prefetch: true
                       fields:
                         - open
                         - high
@@ -514,12 +512,10 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             StringAssert.Contains(yamlText, "mode: living");
             StringAssert.Contains(yamlText, "initial_cash: 3000000.5");
             StringAssert.Contains(yamlText, "table_id: ashare.kline.1d.raw.baostock");
-            StringAssert.Contains(yamlText, "cache: true");
-            StringAssert.Contains(yamlText, "page_size: 2048");
+            StringAssert.Contains(yamlText, "enabled: true");
             StringAssert.Contains(yamlText, "refresh: auto");
             StringAssert.Contains(yamlText, "compression: none");
             StringAssert.Contains(yamlText, "commit_batch_size: 32");
-            StringAssert.Contains(yamlText, "max_pages: 8");
             StringAssert.Contains(yamlText, "prefetch: true");
             StringAssert.Contains(yamlText, "name: adj");
             StringAssert.Contains(yamlText, "table_id: ashare.adj_factor.baostock");
@@ -535,7 +531,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             Assert.AreEqual(3000000.5, loaded.Broker.InitialCash, 1e-4);
 
             // DataConfig 参数 (4/4)
-            Assert.AreEqual(Path.GetFullPath(_tempDir), loaded.Data.Root);
+            Assert.AreEqual(Path.GetFullPath(_tempDir), loaded.Data.Mounts[0]);
             Assert.AreEqual(1, loaded.Data.Timeseries.Count);
             Assert.AreEqual(1, loaded.Data.Events.Count);
             Assert.AreEqual(1, loaded.Data.Fields.Count);
@@ -543,13 +539,11 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             // TimeseriesConfig 参数 (9/9)
             var ts = loaded.Data.Timeseries[0];
             Assert.AreEqual("ashare.kline.1d.raw.baostock", ts.TableId);
-            Assert.IsTrue(ts.Cache);
-            Assert.AreEqual(2048, ts.PageSize);
-            Assert.AreEqual(CacheRefreshMode.Auto, ts.Refresh);
-            Assert.AreEqual(CacheCompression.None, ts.Compression);
-            Assert.AreEqual(32, ts.CommitBatchSize);
-            Assert.AreEqual(8, ts.MaxPages);
-            Assert.IsTrue(ts.Prefetch);
+            Assert.IsTrue(loaded.Data.Cache.Enabled);
+            Assert.AreEqual(CacheRefreshMode.Auto, loaded.Data.Cache.Refresh);
+            Assert.AreEqual(CacheCompression.None, loaded.Data.Cache.Compression);
+            Assert.AreEqual(32, loaded.Data.Cache.CommitBatchSize);
+            Assert.IsTrue(loaded.Data.Cache.Prefetch);
             Assert.IsNotNull(ts.Fields);
             CollectionAssert.AreEqual(new[] { "open", "high", "low", "close", "volume" }, ts.Fields);
 
@@ -590,7 +584,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                   multiplier: 10.0
                   margin_rate: 0.1
                 data:
-                  root: "./test_data"
+                  mounts:
+                    - "./test_data"
                 """);
 
             var config = SessionConfigLoader.Load(configPath);
@@ -636,7 +631,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                     OnGetMultiplier = (symbol, ctx) => 1.0,
                     OnGetMarginRate = (symbol, ctx) => 1.0
                 },
-                Data = new DataConfig { Root = _tempDir }
+                Data = new DataConfig { Mounts = new List<string> { _tempDir } }
             };
 
             // 序列化为 YAML 文本
@@ -669,50 +664,91 @@ namespace CarrotBackTesting.Net.UnitTest.Config
         }
 
         [TestMethod]
-        public void TestNullableFields_YamlDeserializationAndRoundtrip()
+        public void TestRequiredFields_YamlDeserializationAndRoundtrip()
         {
             string yaml = """
                 data:
-                  root: "./my_data"
+                  mounts:
+                    - "./my_data"
                   timeseries:
                     - table_id: ashare.kline.1d.raw.baostock
-                      nullable_fields:
+                      required_fields:
                         - close
                         - volume
                   events:
                     - name: dividends
                       table_id: ashare.events.dividend
-                      nullable_fields:
+                      required_fields:
                         - symbol
                   fields:
                     - name: industry
                       table_id: ashare.industry.eastmoney
-                      nullable_fields:
+                      required_fields:
                         - board_name
                 """;
 
             var config = SessionConfig.FromYaml(yaml, _tempDir);
             Assert.IsNotNull(config.Data);
             Assert.AreEqual(1, config.Data.Timeseries.Count);
-            Assert.IsNotNull(config.Data.Timeseries[0].NullableFields);
-            CollectionAssert.AreEqual(new[] { "close", "volume" }, config.Data.Timeseries[0].NullableFields);
+            Assert.IsNotNull(config.Data.Timeseries[0].RequiredFields);
+            CollectionAssert.AreEqual(new[] { "close", "volume" }, config.Data.Timeseries[0].RequiredFields);
 
             Assert.AreEqual(1, config.Data.Events.Count);
-            Assert.IsNotNull(config.Data.Events[0].NullableFields);
-            CollectionAssert.AreEqual(new[] { "symbol" }, config.Data.Events[0].NullableFields);
+            Assert.IsNotNull(config.Data.Events[0].RequiredFields);
+            CollectionAssert.AreEqual(new[] { "symbol" }, config.Data.Events[0].RequiredFields);
 
             Assert.AreEqual(1, config.Data.Fields.Count);
-            Assert.IsNotNull(config.Data.Fields[0].NullableFields);
-            CollectionAssert.AreEqual(new[] { "board_name" }, config.Data.Fields[0].NullableFields);
+            Assert.IsNotNull(config.Data.Fields[0].RequiredFields);
+            CollectionAssert.AreEqual(new[] { "board_name" }, config.Data.Fields[0].RequiredFields);
 
             // 往返序列化
             string serializedYaml = config.ToYaml();
-            Assert.IsTrue(serializedYaml.Contains("nullable_fields"));
+            Assert.IsTrue(serializedYaml.Contains("required_fields"));
 
             var reloaded = SessionConfig.FromYaml(serializedYaml, _tempDir);
-            CollectionAssert.AreEqual(new[] { "close", "volume" }, reloaded.Data.Timeseries[0].NullableFields);
-            CollectionAssert.AreEqual(new[] { "symbol" }, reloaded.Data.Events[0].NullableFields);
-            CollectionAssert.AreEqual(new[] { "board_name" }, reloaded.Data.Fields[0].NullableFields);
+            CollectionAssert.AreEqual(new[] { "close", "volume" }, reloaded.Data.Timeseries[0].RequiredFields);
+            CollectionAssert.AreEqual(new[] { "symbol" }, reloaded.Data.Events[0].RequiredFields);
+            CollectionAssert.AreEqual(new[] { "board_name" }, reloaded.Data.Fields[0].RequiredFields);
+        }
+
+        [TestMethod]
+        public void DataConfig_MountsAndGlobalCache_ShouldRoundTripCorrectly()
+        {
+            string yaml = """
+                data:
+                  mounts:
+                    - "./offline"
+                    - "./living"
+                  cache:
+                    enabled: true
+                    dir: "./.my_cache"
+                    refresh: auto
+                    compression: lz4
+                    chunk_mb: 64
+                    max_chunks: 8
+                  timeseries:
+                    - table_id: ashare.kline.1d.raw
+                      primary: true
+                """;
+
+            var config = SessionConfig.FromYaml(yaml, _tempDir);
+            Assert.AreEqual(2, config.Data.Mounts.Count);
+            Assert.IsTrue(config.Data.Cache.Enabled);
+            Assert.AreEqual(CacheRefreshMode.Auto, config.Data.Cache.Refresh);
+            Assert.AreEqual(64, config.Data.Cache.ChunkMb);
+            Assert.AreEqual(8, config.Data.Cache.MaxChunks);
+
+            var cacheOpt = config.Data.Cache.ToCacheOptions();
+            Assert.AreEqual(64, cacheOpt.ChunkMb);
+            Assert.AreEqual(8, cacheOpt.MaxChunks);
+
+            string serialized = config.ToYaml();
+            var reloaded = SessionConfig.FromYaml(serialized, _tempDir);
+            Assert.AreEqual(2, reloaded.Data.Mounts.Count);
+            Assert.AreEqual(64, reloaded.Data.Cache.ChunkMb);
+            Assert.AreEqual(8, reloaded.Data.Cache.MaxChunks);
+            Assert.AreEqual(Path.GetFullPath(Path.Combine(_tempDir, "offline")), reloaded.Data.Mounts[0]);
+            Assert.AreEqual(Path.GetFullPath(Path.Combine(_tempDir, ".my_cache")), reloaded.Data.Cache.Dir);
         }
     }
 }

@@ -573,8 +573,7 @@ public static class BenchmarkSuite
                         source,
                         new TimeseriesCacheOptions
                         {
-                            StorageRoot = warmCacheDir,
-                            PageSize = 4096,
+                            CacheDir = warmCacheDir,
                             EnableCache = true,
                             Compression = CacheCompression.Lz4
                         },
@@ -624,7 +623,7 @@ public static class BenchmarkSuite
                 // --- 3. 热启动 (Hot): 内存矩阵全量常驻，零磁盘 I/O 纯内存会话回测 ---
                 {
                     using var source = TimeseriesSourceFactory.Create(symDir, tableId, startDate, endDate);
-                    using var tsHot = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions { StorageRoot = cacheRoot, PageSize = 4096, EnableCache = false });
+                    using var tsHot = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions { CacheDir = cacheRoot, EnableCache = false });
 
                     // 预热矩阵进常驻内存
                     _ = tsHot.Primary.GetMatrix<double>("close");
@@ -765,8 +764,7 @@ public static class BenchmarkSuite
                         source, 
                         new TimeseriesCacheOptions
                         {
-                            StorageRoot = symCacheDir,
-                            PageSize = 4096,
+                            CacheDir = symCacheDir,
                             EnableCache = true,
                             Compression = CacheCompression.Lz4
                         },
@@ -802,8 +800,7 @@ public static class BenchmarkSuite
                         source, 
                         new TimeseriesCacheOptions
                         {
-                            StorageRoot = symCacheDir,
-                            PageSize = 4096,
+                            CacheDir = symCacheDir,
                             EnableCache = true,
                             Compression = CacheCompression.Lz4
                         },
@@ -839,8 +836,7 @@ public static class BenchmarkSuite
                         source, 
                         new TimeseriesCacheOptions
                         {
-                            StorageRoot = symCacheDir,
-                            PageSize = 4096,
+                            CacheDir = symCacheDir,
                             EnableCache = false
                         });
 
@@ -991,14 +987,14 @@ public static class BenchmarkSuite
                 {
                     // 先开启 Cache 加载一次生成本地缓存文件
                     using (var sourceWarm = TimeseriesSourceFactory.Create(symDir, tableId, startDate, endDate))
-                    using (var tsGen = TimeseriesRegistryFactory.Create(sourceWarm, new TimeseriesCacheOptions { StorageRoot = cacheDir, PageSize = 4096, EnableCache = true }))
+                    using (var tsGen = TimeseriesRegistryFactory.Create(sourceWarm, new TimeseriesCacheOptions { CacheDir = cacheDir, EnableCache = true }))
                     {
                         _ = tsGen.Primary.GetMatrix<double>("close");
                     }
 
                     // 再次读取命中 LZ4 本地分块缓存
                     using var source = TimeseriesSourceFactory.Create(symDir, tableId, startDate, endDate);
-                    using var tsCache = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions { StorageRoot = cacheDir, PageSize = 4096, EnableCache = true });
+                    using var tsCache = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions { CacheDir = cacheDir, EnableCache = true });
                     var sw = Stopwatch.StartNew();
                     _ = tsCache.Primary.GetMatrix<double>("close");
                     sw.Stop();
@@ -1012,7 +1008,7 @@ public static class BenchmarkSuite
 
                 // --- 准备热态环境 (消除磁盘与解压干扰，后续测试在纯内存中运行) ---
                 using var sourceHot = TimeseriesSourceFactory.Create(symDir, tableId, startDate, endDate);
-                using var tsHot = TimeseriesRegistryFactory.Create(sourceHot, new TimeseriesCacheOptions { StorageRoot = cacheDir, PageSize = 4096, EnableCache = false });
+                using var tsHot = TimeseriesRegistryFactory.Create(sourceHot, new TimeseriesCacheOptions { CacheDir = cacheDir, EnableCache = false });
                 _ = tsHot.Primary.GetMatrix<double>("close");
                 _ = tsHot.Primary.GetMatrix<double>("open");
                 _ = tsHot.Primary.GetMatrix<double>("high");

@@ -120,7 +120,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 engine:
                   mode: backtest
                 data:
-                  root: "{csvRoot.Replace('\\', '/')}"
+                  mounts:
+                    - "{csvRoot.Replace('\\', '/')}"
                   events:
                     - name: adjustments
                       table_id: ashare.adj_factor.baostock
@@ -132,7 +133,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             Assert.AreEqual(1, sessionConfig.Data.Events.Count);
 
             // 2. 根据解析出的配置模型装配 EventRegistry
-            var resolver = new StorageResolver(sessionConfig.Data.Root);
+            var resolver = new StorageResolver(sessionConfig.Data.Mounts[0]);
             var registry = EventRegistryFactory.Create(resolver, sessionConfig.Data.Events);
 
             // 3. 验证数据读取
@@ -160,9 +161,10 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             }
 
             var resolver = new StorageResolver(_tempDir);
+            var requiredFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Note" };
             var ex = Assert.ThrowsException<InvalidDataException>(() =>
             {
-                EventSourceFactory.Create(resolver, "event_test_no_allow");
+                EventSourceFactory.Create(resolver, "event_test_no_allow", requiredFields: requiredFields);
             });
 
             Assert.IsTrue(ex.Message.Contains("Note") && ex.Message.Contains("共 1/2 行无效") && ex.Message.Contains("[0]"));
@@ -187,8 +189,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             }
 
             var resolver = new StorageResolver(_tempDir);
-            var allowList = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Note" };
-            var table = EventSourceFactory.Create(resolver, "event_test_allow_param", nullableFields: allowList);
+            var table = EventSourceFactory.Create(resolver, "event_test_allow_param");
 
             Assert.IsNotNull(table);
             Assert.AreEqual(2, table.Count);
@@ -254,7 +255,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 engine:
                   mode: backtest
                 data:
-                  root: "{_tempDir.Replace('\\', '/')}"
+                  mounts:
+                    - "{_tempDir.Replace('\\', '/')}"
                   events:
                     - name: my_events
                       table_id: event_test_yaml
@@ -263,7 +265,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 """);
 
             var sessionConfig = SessionConfig.Load(yamlPath);
-            var resolver = new StorageResolver(sessionConfig.Data.Root);
+            var resolver = new StorageResolver(sessionConfig.Data.Mounts[0]);
             var registry = EventRegistryFactory.Create(resolver, sessionConfig.Data.Events);
 
             Assert.IsTrue(registry.HasTable("my_events"));
@@ -271,6 +273,23 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             Assert.AreEqual(1, table.Count);
             var row = table[new DateTime(2025, 1, 2)]["sh.600000"][0];
             Assert.AreEqual("", row["Note"]);
+        }
+
+        [TestMethod]
+        public void TestCsvEventSource_RequiredFields_EnforcesNullCheck()
+        {
+            string tableDir = Path.Combine(_tempDir, "csv_events_req");
+            Directory.CreateDirectory(tableDir);
+            File.WriteAllText(Path.Combine(tableDir, "data.csv"), "symbol,date,note,ratio\nsh.600000,2025-01-02,,1.5\n");
+
+            var resolver = new StorageResolver(_tempDir);
+            // 1. note 在 required_fields 中且为空值时抛 InvalidDataException
+            Assert.ThrowsException<InvalidDataException>(() =>
+                EventSourceFactory.Create(resolver, "csv_events_req", requiredFields: new HashSet<string> { "note" }));
+
+            // 2. 不在 required_fields 中时允许为空
+            var tbl = EventSourceFactory.Create(resolver, "csv_events_req", requiredFields: new HashSet<string> { "ratio" });
+            Assert.AreEqual(1, tbl.Count);
         }
     }
 }

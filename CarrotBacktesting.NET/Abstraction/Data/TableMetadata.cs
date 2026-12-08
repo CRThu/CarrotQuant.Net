@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace CarrotBacktesting.NET.Abstraction.Data
 {
@@ -9,6 +10,9 @@ namespace CarrotBacktesting.NET.Abstraction.Data
     /// </summary>
     public sealed class TableMetadata
     {
+        private static readonly IReadOnlyDictionary<string, string> EmptyAttrs =
+            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
         /// <summary>
         /// 数据表 ID。
         /// </summary>
@@ -55,9 +59,14 @@ namespace CarrotBacktesting.NET.Abstraction.Data
         public PartitionMode Partition { get; }
 
         /// <summary>
-        /// 允许为空值的字段白名单集合（不区分大小写）。
+        /// 表级市场时区标识（来自 metadata.json 的 timezone 字段，如 "Asia/Shanghai"；缺失时为 null）。
         /// </summary>
-        public IReadOnlySet<string> NullableFields { get; }
+        public string? TimeZone { get; }
+
+        /// <summary>
+        /// 表级结构化附加属性字典（来自 metadata.json 的 attrs 字段，不区分大小写；缺失时为空字典）。
+        /// </summary>
+        public IReadOnlyDictionary<string, string> Attrs { get; }
 
         /// <summary>
         /// 格式文件扩展名（小写，不带点，如 "parquet"、"csv"）。
@@ -78,7 +87,8 @@ namespace CarrotBacktesting.NET.Abstraction.Data
             IReadOnlyDictionary<string, Type> fieldTypes,
             TableCategory category,
             PartitionMode partition,
-            IReadOnlySet<string> nullableFields)
+            string? timeZone = null,
+            IReadOnlyDictionary<string, string>? attrs = null)
         {
             TableId = tableId ?? throw new ArgumentNullException(nameof(tableId));
             TableDir = tableDir ?? throw new ArgumentNullException(nameof(tableDir));
@@ -89,7 +99,8 @@ namespace CarrotBacktesting.NET.Abstraction.Data
             FieldTypes = fieldTypes ?? throw new ArgumentNullException(nameof(fieldTypes));
             Category = category;
             Partition = partition;
-            NullableFields = nullableFields ?? throw new ArgumentNullException(nameof(nullableFields));
+            TimeZone = string.IsNullOrWhiteSpace(timeZone) ? null : timeZone.Trim();
+            Attrs = attrs ?? EmptyAttrs;
         }
 
         /// <summary>

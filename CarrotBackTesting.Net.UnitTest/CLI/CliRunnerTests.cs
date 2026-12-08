@@ -223,13 +223,15 @@ public class CliRunnerTests
           initial_cash: 500000.0
           fee_rate: 0.0003
         data:
-          root: "{_csvRoot}"
+          mounts:
+            - "{_csvRoot}"
+          cache:
+            enabled: false
           timeseries:
             - table_id: ashare.kline.1d.raw.baostock
               fields:
                 - close
                 - volume
-              cache: false
         pipeline:
           mode: sequential
           pipeline:

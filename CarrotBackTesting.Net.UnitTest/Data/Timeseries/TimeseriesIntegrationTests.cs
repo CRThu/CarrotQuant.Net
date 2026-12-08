@@ -43,11 +43,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             string csvRoot = Path.Combine(GetTestDataRoot(), "csv");
             var config = new TimeseriesConfig
             {
-                TableId = "ashare.kline.1d.raw.baostock",
-                Cache = false,
-                PageSize = 4096,
-                MaxPages = 4,
-                Prefetch = false
+                TableId = "ashare.kline.1d.raw.baostock"
             };
 
             var resolver = new StorageResolver(csvRoot);
@@ -77,11 +73,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             string parquetRoot = Path.Combine(GetTestDataRoot(), "parquet");
             var config = new TimeseriesConfig
             {
-                TableId = "ashare.kline.1d.raw.baostock",
-                Cache = false,
-                PageSize = 4096,
-                MaxPages = 4,
-                Prefetch = false
+                TableId = "ashare.kline.1d.raw.baostock"
             };
 
             var resolver = new StorageResolver(parquetRoot);
@@ -112,13 +104,12 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                   start_date: "2025-01-01 00:00:00"
                   end_date: "2025-12-31 00:00:00"
                 data:
-                  root: "{csvRoot.Replace('\\', '/')}"
+                  mounts:
+                    - "{csvRoot.Replace('\\', '/')}"
+                  cache:
+                    enabled: false
                   timeseries:
                     - table_id: ashare.kline.1d.raw.baostock
-                      cache: false
-                      page_size: 4096
-                      max_pages: 4
-                      prefetch: false
                 """);
 
             // 1. 通过 SessionConfig.Load 解析生成的 YAML 配置文件
@@ -127,7 +118,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             Assert.AreEqual(1, sessionConfig.Data.Timeseries.Count);
 
             // 2. 根据解析出的配置模型装配 TimeseriesRegistry
-            var resolver = new StorageResolver(sessionConfig.Data.Root);
+            var resolver = sessionConfig.Data.CreateResolver();
             using var registry = (IDisposable)TimeseriesRegistryFactory.Create(resolver, sessionConfig.Data.Timeseries[0]);
             var tsRegistry = (ITimeseriesRegistry)registry;
 

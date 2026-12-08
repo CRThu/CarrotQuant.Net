@@ -670,6 +670,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
 
             // 5. 不存在的字段
             Assert.IsFalse(store.IsCompatible("non_existent", symbols, typeof(double), out _));
+
+            // 6. 时间区间不匹配（防范外置缓存跨回测区间误命中）
+            var otherDates = new List<MarketTime> { new DateTime(2026, 1, 2) };
+            Assert.IsFalse(store.IsCompatible(fieldName, symbols, typeof(double), out _, otherDates));
+            Assert.IsTrue(store.IsCompatible(fieldName, symbols, typeof(double), out _, dates));
         }
 
         [TestMethod]
@@ -1070,6 +1075,114 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 验证 chunk_0 存在，而 chunk_1 孤儿文件已被彻底清理删除
             Assert.IsTrue(File.Exists(chunk0));
             Assert.IsFalse(File.Exists(chunk1), "多余的旧分块文件 chunk_1.bin 应该被自动清理，杜绝孤儿文件");
+        }
+
+        [TestMethod]
+        public void TestResolveChunkRows_BoundaryAndPowerOfTwo()
+        {
+            var opt = new TimeseriesCacheOptions { ChunkMb = 64 };
+            Assert.AreEqual(4096, opt.ResolveChunkRows(100, sizeof(double), 0));
+            Assert.AreEqual(4096, (new TimeseriesCacheOptions { ChunkMb = 0 }).ResolveChunkRows(100, sizeof(double), 10000));
+
+            // 小表：总大小 < 64MB -> 取 >= Math.Max(256, totalRows) 的最小 2 的幂
+            Assert.AreEqual(256, opt.ResolveChunkRows(10, sizeof(double), 100));
+            Assert.AreEqual(1024, opt.ResolveChunkRows(10, sizeof(double), 600));
+
+            // 大表：5000 标的 * 8B = 40KB/行, 1MB = 1048576 / 40000 = 26 -> 下取整至少 256
+            var opt1Mb = new TimeseriesCacheOptions { ChunkMb = 1 };
+            int largeChunkRows = opt1Mb.ResolveChunkRows(100, sizeof(double), 100000);
+            Assert.IsTrue(largeChunkRows >= 256 && (largeChunkRows & (largeChunkRows - 1)) == 0);
+        }
+
+        [TestMethod]
+        public void TestWriteFromSource_ZeroRows_MultiPage_And_OrphanCleanup()
+        {
+            const string tableId = "write_from_source_test";
+            var emptySrc = new SimpleCacheTestSource(Array.Empty<string>(), 0);
+            var storeEmpty = new TimeseriesCache(_tempDir, tableId + "_empty", pageSize: 4, CacheCompression.Lz4);
+            storeEmpty.WriteFromSource<double>("close", emptySrc, emptySrc.Symbols, emptySrc.TradeDates);
+            var metaEmpty = storeEmpty.ReadMetadata("close");
+            Assert.IsNotNull(metaEmpty);
+            Assert.AreEqual(0, metaEmpty.RowCount);
+
+            // 多页写入 (10 行, pageSize=4 -> 3 页)，随后缩容为 3 行 (1 页) 验证孤儿块清理
+            var src10 = new SimpleCacheTestSource(new[] { "sh.600000", "sz.000001" }, 10);
+            var store = new TimeseriesCache(_tempDir, tableId, pageSize: 4, CacheCompression.Lz4);
+            store.WriteFromSource<double>("close", src10, src10.Symbols, src10.TradeDates);
+
+            Assert.IsTrue(File.Exists(Path.Combine(store.GetFieldStoreDir("close"), "chunk_2.bin")));
+            using (var loaded = store.LoadMatrix<double>("close"))
+            {
+                Assert.AreEqual(10, loaded.RowCount);
+                Assert.AreEqual(src10.TradeDates.Count, loaded.RowCount);
+            }
+
+            var src3 = new SimpleCacheTestSource(new[] { "sh.600000", "sz.000001" }, 3);
+            store.WriteFromSource<double>("close", src3, src3.Symbols, src3.TradeDates);
+            Assert.IsTrue(File.Exists(Path.Combine(store.GetFieldStoreDir("close"), "chunk_0.bin")));
+            Assert.IsFalse(File.Exists(Path.Combine(store.GetFieldStoreDir("close"), "chunk_1.bin")));
+            Assert.IsFalse(File.Exists(Path.Combine(store.GetFieldStoreDir("close"), "chunk_2.bin")));
+        }
+
+        private sealed class SimpleCacheTestSource : ITimeseriesSource
+        {
+            public IReadOnlyList<string> Symbols { get; }
+            public IReadOnlyList<MarketTime> TradeDates { get; }
+            public IReadOnlyList<string> FieldNames { get; } = new[] { "close" };
+            private readonly Dictionary<string, int> _symIndex = new(StringComparer.OrdinalIgnoreCase);
+
+            public SimpleCacheTestSource(IReadOnlyList<string> symbols, int rowCount)
+            {
+                Symbols = symbols;
+                for (int i = 0; i < symbols.Count; i++) _symIndex[symbols[i]] = i;
+                var dates = new MarketTime[rowCount];
+                for (int i = 0; i < rowCount; i++) dates[i] = new MarketTime(2025, 1, 1).AddDays(i);
+                TradeDates = dates;
+            }
+
+            public int GetSymbolIndex(string symbol) => _symIndex.TryGetValue(symbol, out int idx) ? idx : -1;
+            public int GetDateIndex(MarketTime date) => Array.IndexOf((MarketTime[])TradeDates, date);
+            public Type GetFieldType(string fieldName) => typeof(double);
+            public void ReadSymbolSeries<T>(string symbol, string fieldName, int startIndex, int length, Span<T> destination) where T : unmanaged
+            {
+                int col = GetSymbolIndex(symbol);
+                for (int i = 0; i < length; i++)
+                {
+                    double val = (startIndex + i) * 10.0 + col;
+                    destination[i] = (T)Convert.ChangeType(val, typeof(T));
+                }
+            }
+            public void Dispose() { }
+        }
+
+        [TestMethod]
+        public void TestConcurrentFieldStoreAndIndexStoreWrites_DoNotThrow()
+        {
+            const string tableId = "concurrent_meta_test";
+            var symbols = new List<string> { "sh.600000", "sz.000001" };
+            var dates = new List<MarketTime> { new(2025, 1, 2), new(2025, 1, 3) };
+
+            var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+            {
+                var idxStore = new TimeseriesIndexStore(_tempDir, tableId);
+                var fieldStore = new TimeseriesFieldStore(_tempDir, tableId, "close", 16, CacheCompression.Lz4, idxStore);
+                idxStore.WriteSymbols(symbols);
+                idxStore.WriteTradeDates(dates);
+                fieldStore.SaveMetadata(new TimeseriesMetadata
+                {
+                    TableId = tableId,
+                    FieldName = "close",
+                    DataType = nameof(Double),
+                    Compression = "lz4",
+                    PageSize = 16,
+                    Width = 2,
+                    RowCount = 2
+                });
+                var read = fieldStore.ReadMetadata();
+                Assert.IsNotNull(read);
+            })).ToArray();
+
+            Task.WaitAll(tasks);
         }
     }
 }

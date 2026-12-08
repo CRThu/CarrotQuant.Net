@@ -11,7 +11,7 @@ namespace CarrotBacktesting.NET.Data
     /// <summary>
     /// 除权因子专职解析与生命周期供给服务。
     /// 负责全量除权事件的加载、多周期时间步坐标映射、周末/非交易日除权事件推进合并、
-    /// 本地 LZ4 二进制缓存（.cache/{table}/{field}/）的无损读取与持久化回写。
+    /// 外置区间隔离 LZ4 二进制缓存的无损读取与持久化回写。
     /// </summary>
     public static class AdjustmentProvider
     {
@@ -32,7 +32,8 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver? resolver = null,
             IEventRegistry? events = null,
             ITimeseriesRegistry? timeseries = null,
-            IMonitor? monitor = null)
+            IMonitor? monitor = null,
+            CacheConfig? cacheConfig = null)
         {
             ArgumentNullException.ThrowIfNull(adjustConfig);
             ArgumentNullException.ThrowIfNull(metadata);
@@ -78,15 +79,12 @@ namespace CarrotBacktesting.NET.Data
 
             try
             {
-                // 2. 若开启 Cache 且指定了有效存储根目录，优先尝试从 LZ4 二进制缓存直接加载（极速冷启动路径，0 原始文件 I/O）
-                string? baseRoot = !string.IsNullOrWhiteSpace(adjustConfig.StorageRoot)
-                    ? adjustConfig.StorageRoot
-                    : resolver?.StorageRoot;
-
-                if (adjustConfig.Cache && !string.IsNullOrWhiteSpace(baseRoot))
+                // 2. 若全局开启 Cache 且指定了外置缓存目录，优先尝试从 LZ4 二进制缓存加载（只读源 zero-touch）
+                bool enableCache = cacheConfig != null && cacheConfig.Enabled && !string.IsNullOrWhiteSpace(cacheConfig.Dir);
+                if (enableCache)
                 {
-                    string cacheRoot = Path.Combine(baseRoot, ".cache");
-                    cache = new TimeseriesCache(cacheRoot, tableName, pageSize: 4096, compression: CacheCompression.Lz4);
+                    string scopedTableKey = TimeseriesTableFactory.BuildRangeScopedTableKey(tableName, dailyDates[0], dailyDates[^1]);
+                    cache = new TimeseriesCache(cacheConfig!.Dir, scopedTableKey, pageSize: 4096, compression: cacheConfig.Compression);
 
                     if (cache.IsCompatible(factorField, symbols, typeof(double), out var meta) && meta != null)
                     {
@@ -205,8 +203,8 @@ namespace CarrotBacktesting.NET.Data
                         }
                     }
 
-                    // 3.3 若开启 Cache 则持久化至磁盘
-                    if (adjustConfig.Cache && cache != null)
+                    // 3.3 若开启 Cache 则持久化至外置缓存目录
+                    if (enableCache && cache != null)
                     {
                         try
                         {

@@ -38,11 +38,11 @@ namespace CarrotBacktesting.NET.Data
                 }
 
                 string tableName = !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name : cfg.TableId;
-                var nullableFields = cfg.NullableFields != null
-                    ? new HashSet<string>(cfg.NullableFields, StringComparer.OrdinalIgnoreCase)
+                var requiredFields = cfg.RequiredFields != null
+                    ? new HashSet<string>(cfg.RequiredFields, StringComparer.OrdinalIgnoreCase)
                     : null;
 
-                var table = EventSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, nullableFields);
+                var table = EventSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, requiredFields);
                 registry.Register(tableName, table);
             }
 

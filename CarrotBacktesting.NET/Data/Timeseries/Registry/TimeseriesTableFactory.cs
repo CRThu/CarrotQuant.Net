@@ -61,25 +61,43 @@ namespace CarrotBacktesting.NET.Data
             MarketTime? startDate = null,
             MarketTime? endDate = null,
             bool isLive = false,
-            int[]? subRowMap = null)
+            int[]? subRowMap = null,
+            CacheConfig? globalCache = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentNullException.ThrowIfNull(config);
             ArgumentException.ThrowIfNullOrWhiteSpace(config.TableId);
 
-            var nullableFields = config.NullableFields != null
-                ? new HashSet<string>(config.NullableFields, StringComparer.OrdinalIgnoreCase)
+            var requiredFields = config.RequiredFields != null
+                ? new HashSet<string>(config.RequiredFields, StringComparer.OrdinalIgnoreCase)
                 : null;
-            var source = TimeseriesSourceFactory.Create(resolver, config.TableId, startDate, endDate, config.TimeZone, nullableFields);
-            var options = config.ToCacheOptions(resolver.StorageRoot, isLive);
+            var source = TimeseriesSourceFactory.Create(resolver, config.TableId, startDate, endDate, config.TimeZone, requiredFields);
+            var options = globalCache?.ToCacheOptions(isLive) ?? TimeseriesCacheOptions.Default;
+            string cacheKey = BuildRangeScopedTableKey(config.TableId, startDate, endDate);
 
-            return Create(
+            var managerFactory = CreateManagerFactory(source, source, cacheKey, options);
+            return new TimeseriesTable(
                 config.TableId,
-                isPrimary: isPrimary,
-                source: source,
-                options: options,
-                subRowMap: subRowMap,
-                ownsSource: true);
+                isPrimary,
+                source,
+                managerFactory,
+                subRowMap,
+                source);
+        }
+
+        /// <summary>
+        /// 按 [startDate, endDate] 生成确定性缓存子目录键（格式：{tableId}/{start}_{end} 或 {tableId}/all），
+        /// 使不同回测时间窗口的缓存天然隔离、互不覆盖。
+        /// </summary>
+        internal static string BuildRangeScopedTableKey(string tableId, MarketTime? startDate, MarketTime? endDate)
+        {
+            if (!startDate.HasValue && !endDate.HasValue)
+            {
+                return System.IO.Path.Combine(tableId, "all");
+            }
+            string s = startDate.HasValue ? startDate.Value.ToDateTime().ToString("yyyyMMdd") : "min";
+            string e = endDate.HasValue ? endDate.Value.ToDateTime().ToString("yyyyMMdd") : "max";
+            return System.IO.Path.Combine(tableId, $"{s}_{e}");
         }
 
         /// <summary>
@@ -94,15 +112,19 @@ namespace CarrotBacktesting.NET.Data
             ArgumentNullException.ThrowIfNull(source);
             var opt = options ?? TimeseriesCacheOptions.Default;
             var meta = metadata ?? source;
-
-            ITimeseriesCache? store = null;
-            if (opt.EnableCache && !string.IsNullOrWhiteSpace(opt.StorageRoot))
-            {
-                store = new TimeseriesCache(opt.StorageRoot, tableId, opt.PageSize, opt.Compression);
-            }
+            string cacheDir = opt.CacheDir;
 
             return (fieldName, dataType) =>
             {
+                ITimeseriesCache? store = null;
+                int? effectivePageSize = null;
+
+                if (opt.EnableCache && !string.IsNullOrWhiteSpace(cacheDir))
+                {
+                    effectivePageSize = ResolveEffectivePageSize(cacheDir, tableId, fieldName, meta, dataType, opt);
+                    store = new TimeseriesCache(cacheDir, tableId, effectivePageSize.Value, opt.Compression);
+                }
+
                 var managerType = typeof(TimeseriesCacheManager<>).MakeGenericType(dataType);
                 return (ITimeseriesCacheManager)Activator.CreateInstance(
                     managerType,
@@ -110,8 +132,42 @@ namespace CarrotBacktesting.NET.Data
                     meta,
                     source,
                     store,
-                    opt)!;
+                    opt,
+                    effectivePageSize)!;
             };
+        }
+
+        private static int ResolveEffectivePageSize(
+            string cacheDir,
+            string tableId,
+            string fieldName,
+            IMarketMetadata meta,
+            Type dataType,
+            TimeseriesCacheOptions opt)
+        {
+            // 若持久化缓存已存在且未强制重建，优先沿用缓存元数据固化的 PageSize
+            if (opt.RefreshMode != CacheRefreshMode.Force)
+            {
+                string fieldMetaPath = System.IO.Path.Combine(System.IO.Path.GetFullPath(cacheDir), tableId, fieldName, "meta.json");
+                if (System.IO.File.Exists(fieldMetaPath))
+                {
+                    try
+                    {
+                        var existing = System.Text.Json.JsonSerializer.Deserialize<TimeseriesMetadata>(System.IO.File.ReadAllText(fieldMetaPath));
+                        if (existing != null && existing.PageSize > 0 && (existing.PageSize & (existing.PageSize - 1)) == 0)
+                        {
+                            return existing.PageSize;
+                        }
+                    }
+                    catch
+                    {
+                        // 忽略损坏元数据，回退重新计算
+                    }
+                }
+            }
+
+            int elemBytes = System.Runtime.InteropServices.Marshal.SizeOf(dataType);
+            return opt.ResolveChunkRows(meta.Symbols.Count, elemBytes, meta.TradeDates.Count);
         }
     }
 }

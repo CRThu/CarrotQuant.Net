@@ -11,34 +11,57 @@ namespace CarrotBacktesting.NET.Data
 {
     /// <summary>
     /// 数据区物理存储调度与元数据注册中心单一内核实现。
-    /// 管理指定 StorageRoot 下的多表元数据解析缓存与 Hive 年月分区目录拓扑剪枝，天然并发隔离，随实例作用域释放。
+    /// 支持单根目录及多挂载点（Mounts）逻辑表跨区寻址、metadata.json table_id 匹配、
+    /// 以及 Flat / Hive（year / month / day）多级分区目录拓扑剪枝。
     /// </summary>
     public class StorageResolver : IStorageResolver
     {
         private const string MetadataFileName = "metadata.json";
         private static readonly Regex YearRegex = new(@"^year=(\d{4})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex MonthRegex = new(@"^(?:month=)?(\d{1,2})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex DayRegex = new(@"^(?:day=)?(\d{1,2})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        private readonly string _storageRoot;
+        private readonly IReadOnlyList<string> _mounts;
+        private readonly ConcurrentDictionary<string, string> _tableDirMap;
         private readonly ConcurrentDictionary<string, TableMetadata> _metadataCache;
         private readonly ConcurrentDictionary<string, TablePartitionTopology> _topologyCache;
 
         /// <inheritdoc />
-        public string StorageRoot => _storageRoot;
+        public IReadOnlyList<string> Mounts => _mounts;
 
         /// <summary>
-        /// 构造函数，绑定指定数据存储区根目录。
+        /// 挂载点构造函数（支持传入一个或多个按优先级排序的数据区根目录）。
         /// </summary>
-        /// <param name="storageRoot">数据区存储根目录</param>
-        public StorageResolver(string storageRoot)
+        /// <param name="mounts">按优先级排序的挂载根目录数组</param>
+        public StorageResolver(params string[] mounts)
+            : this((IEnumerable<string>)mounts)
         {
-            if (string.IsNullOrWhiteSpace(storageRoot))
+        }
+
+        /// <summary>
+        /// 多挂载点构造函数，按挂载顺序建立逻辑 table_id 到物理目录的索引映射（先命中先得）。
+        /// </summary>
+        /// <param name="mounts">按优先级排序的挂载根目录集合</param>
+        public StorageResolver(IEnumerable<string> mounts)
+        {
+            ArgumentNullException.ThrowIfNull(mounts);
+            var normalized = mounts
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(Path.GetFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (normalized.Count == 0)
             {
-                throw new ArgumentException("Storage root directory cannot be null or empty.", nameof(storageRoot));
+                throw new ArgumentException("At least one valid storage mount directory must be provided.", nameof(mounts));
             }
-            _storageRoot = Path.GetFullPath(storageRoot);
+
+            _mounts = normalized;
+            _tableDirMap = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             _metadataCache = new ConcurrentDictionary<string, TableMetadata>(StringComparer.OrdinalIgnoreCase);
             _topologyCache = new ConcurrentDictionary<string, TablePartitionTopology>(StringComparer.OrdinalIgnoreCase);
+
+            IndexMounts();
         }
 
         /// <inheritdoc />
@@ -47,8 +70,8 @@ namespace CarrotBacktesting.NET.Data
             if (string.IsNullOrWhiteSpace(tableId)) return false;
             if (_metadataCache.ContainsKey(tableId)) return true;
 
-            string tableDir = Path.Combine(_storageRoot, tableId);
-            if (!Directory.Exists(tableDir)) return false;
+            string? tableDir = TryResolveTableDir(tableId);
+            if (tableDir == null || !Directory.Exists(tableDir)) return false;
 
             string metadataPath = Path.Combine(tableDir, MetadataFileName);
             if (File.Exists(metadataPath)) return true;
@@ -81,80 +104,58 @@ namespace CarrotBacktesting.NET.Data
 
             if (metadata.Layout == StorageLayout.Flat)
             {
-                if (metadata.Partition == PartitionMode.Symbol && !string.IsNullOrEmpty(symbol))
-                {
-                    string filePath = Path.Combine(metadata.TableDir, $"{symbol}.{ext}");
-                    return File.Exists(filePath) ? new[] { filePath } : Array.Empty<string>();
-                }
-                else
-                {
-                    string searchPattern = $"*.{ext}";
-                    var files = Directory.EnumerateFiles(metadata.TableDir, searchPattern)
-                        .OrderBy(file => file)
-                        .ToList();
-                    return files.Count > 0 ? files : Array.Empty<string>();
-                }
+                return ResolveLeafFiles(metadata.TableDir, ext, metadata.Partition, symbol)
+                    .OrderBy(f => f)
+                    .ToList();
             }
-            else
+
+            // Hive 分区拓扑：利用缓存的 年/月/日 目录拓扑进行内存快速剪枝
+            var topology = _topologyCache.GetOrAdd(metadata.TableId, _ => ScanHiveTopology(metadata.TableDir));
+            var matchedFiles = new List<string>();
+
+            foreach (var yearInfo in topology.HivePartitions)
             {
-                // Hive 分区拓扑：利用缓存的年份与月份目录进行内存快速剪枝，规避反复枚举磁盘目录
-                var topology = _topologyCache.GetOrAdd(metadata.TableId, _ => ScanHiveTopology(metadata.TableDir));
-                var matchedFiles = new List<string>();
-                string searchPattern = $"*.{ext}";
-                bool isSymbolPartition = metadata.Partition == PartitionMode.Symbol && !string.IsNullOrEmpty(symbol);
+                int year = yearInfo.Year;
+                if (startDate.HasValue && year < startDate.Value.Year) continue;
+                if (endDate.HasValue && year > endDate.Value.Year) continue;
 
-                foreach (var yearInfo in topology.HivePartitions)
+                if (yearInfo.Months.Count > 0)
                 {
-                    int year = yearInfo.Year;
-                    if (startDate.HasValue && year < startDate.Value.Year) continue;
-                    if (endDate.HasValue && year > endDate.Value.Year) continue;
-
-                    if (yearInfo.Months.Count > 0)
+                    foreach (var monthInfo in yearInfo.Months)
                     {
-                        foreach (var monthInfo in yearInfo.Months)
-                        {
-                            int month = monthInfo.Month;
-                            if (startDate.HasValue && year == startDate.Value.Year && month < startDate.Value.Month) continue;
-                            if (endDate.HasValue && year == endDate.Value.Year && month > endDate.Value.Month) continue;
+                        int month = monthInfo.Month;
+                        if (startDate.HasValue && year == startDate.Value.Year && month < startDate.Value.Month) continue;
+                        if (endDate.HasValue && year == endDate.Value.Year && month > endDate.Value.Month) continue;
 
-                            if (isSymbolPartition)
-                            {
-                                string filePath = Path.Combine(monthInfo.DirectoryPath, $"{symbol}.{ext}");
-                                if (File.Exists(filePath))
-                                {
-                                    matchedFiles.Add(filePath);
-                                }
-                            }
-                            else
-                            {
-                                matchedFiles.AddRange(Directory.EnumerateFiles(monthInfo.DirectoryPath, searchPattern));
-                            }
-                        }
-                    }
-                    else
-                    {
-                        if (isSymbolPartition)
+                        if (monthInfo.Days.Count > 0)
                         {
-                            string filePath = Path.Combine(yearInfo.DirectoryPath, $"{symbol}.{ext}");
-                            if (File.Exists(filePath))
+                            foreach (var dayInfo in monthInfo.Days)
                             {
-                                matchedFiles.Add(filePath);
+                                int day = dayInfo.Day;
+                                if (startDate.HasValue && year == startDate.Value.Year && month == startDate.Value.Month && day < startDate.Value.Day) continue;
+                                if (endDate.HasValue && year == endDate.Value.Year && month == endDate.Value.Month && day > endDate.Value.Day) continue;
+
+                                matchedFiles.AddRange(ResolveLeafFiles(dayInfo.DirectoryPath, ext, metadata.Partition, symbol));
                             }
                         }
                         else
                         {
-                            matchedFiles.AddRange(Directory.EnumerateFiles(yearInfo.DirectoryPath, searchPattern));
+                            matchedFiles.AddRange(ResolveLeafFiles(monthInfo.DirectoryPath, ext, metadata.Partition, symbol));
                         }
                     }
                 }
-
-                if (matchedFiles.Count == 0) return Array.Empty<string>();
-                return matchedFiles.OrderBy(f => f).ToList();
+                else
+                {
+                    matchedFiles.AddRange(ResolveLeafFiles(yearInfo.DirectoryPath, ext, metadata.Partition, symbol));
+                }
             }
+
+            if (matchedFiles.Count == 0) return Array.Empty<string>();
+            return matchedFiles.OrderBy(f => f).ToList();
         }
 
         /// <summary>
-        /// 清除指定表或全表的本地元数据与目录拓扑缓存（主要用于动态环境重置或单元测试）。
+        /// 清除指定表或全表的本地元数据与目录拓扑缓存（支持重新扫描挂载目录）。
         /// </summary>
         /// <param name="tableId">可选表 ID，为 null 时清空全量缓存</param>
         public void ClearCache(string? tableId = null)
@@ -163,61 +164,112 @@ namespace CarrotBacktesting.NET.Data
             {
                 _metadataCache.Clear();
                 _topologyCache.Clear();
+                _tableDirMap.Clear();
+                IndexMounts();
             }
             else
             {
                 _metadataCache.TryRemove(tableId, out _);
                 _topologyCache.TryRemove(tableId, out _);
+                _tableDirMap.Clear();
+                IndexMounts();
             }
+        }
+
+        /// <summary>
+        /// 统一判定表目录是否为 Hive 分区布局（供内部分析与推断器共享，遵循 DRY 原则）。
+        /// </summary>
+        internal static bool IsHiveLayoutDirectory(string tableDir)
+        {
+            return Directory.Exists(tableDir) && Directory.EnumerateDirectories(tableDir, "year=*").Any();
+        }
+
+        /// <summary>
+        /// 统一查找表目录下的首个物理样本文件（支持任意深度 Hive 目录与 Flat 目录）。
+        /// </summary>
+        internal static string? FindFirstSampleFile(string tableDir, bool isHive, Func<string, bool> matchesFormat)
+        {
+            if (!Directory.Exists(tableDir)) return null;
+            var option = isHive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+            return Directory.EnumerateFiles(tableDir, "*.*", option)
+                .Where(f => !IsHiddenOrTempPath(f, tableDir))
+                .FirstOrDefault(matchesFormat);
+        }
+
+        private void IndexMounts()
+        {
+            foreach (var mount in _mounts)
+            {
+                if (!Directory.Exists(mount)) continue;
+
+                foreach (var dir in Directory.EnumerateDirectories(mount).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    string dirName = Path.GetFileName(dir);
+                    if (string.IsNullOrEmpty(dirName) || dirName.StartsWith('.') || dirName.StartsWith('_'))
+                    {
+                        continue;
+                    }
+
+                    string? metaTableId = TryReadMetadataModel(Path.Combine(dir, MetadataFileName))?.table_id;
+                    string effectiveId = !string.IsNullOrWhiteSpace(metaTableId) ? metaTableId.Trim() : dirName;
+
+                    // 先命中先得（First-match wins）
+                    _tableDirMap.TryAdd(effectiveId, dir);
+                    if (!string.Equals(effectiveId, dirName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _tableDirMap.TryAdd(dirName, dir);
+                    }
+                }
+            }
+        }
+
+        private string? TryResolveTableDir(string tableId)
+        {
+            if (_tableDirMap.TryGetValue(tableId, out var mappedDir) && Directory.Exists(mappedDir))
+            {
+                return mappedDir;
+            }
+
+            // 兼容相对子路径直通（如 "offline/ashare.kline.1d.raw.stockdb.parquet"）
+            foreach (var mount in _mounts)
+            {
+                string candidate = Path.GetFullPath(Path.Combine(mount, tableId));
+                if (Directory.Exists(candidate))
+                {
+                    _tableDirMap.TryAdd(tableId, candidate);
+                    return candidate;
+                }
+            }
+
+            return null;
         }
 
         private TableMetadata LoadTableMetadata(string tableId)
         {
-            string tableDir = Path.GetFullPath(Path.Combine(_storageRoot, tableId));
-            if (!Directory.Exists(tableDir))
-            {
-                throw new DirectoryNotFoundException($"Table directory not found: {tableDir}");
-            }
+            string tableDir = TryResolveTableDir(tableId)
+                ?? throw new DirectoryNotFoundException($"Table '{tableId}' not found under any configured mount ({string.Join(", ", _mounts)}).");
 
             string metadataPath = Path.Combine(tableDir, MetadataFileName);
-            MetadataModel? metadata = null;
-            if (File.Exists(metadataPath))
+            MetadataModel? metadata = TryReadMetadataModel(metadataPath);
+
+            string? timeZone = string.IsNullOrWhiteSpace(metadata?.timezone) ? null : metadata.timezone.Trim();
+            IReadOnlyDictionary<string, string>? attrs = ParseAttrs(metadata?.attrs);
+
+            if (metadata != null && metadata.schema != null)
             {
-                try
+                StorageFormat format = ParseFormat(metadata.format);
+                StorageLayout layout = ParseLayout(metadata.layout);
+                TableCategory category = ParseCategory(metadata.category);
+                PartitionMode partition = ParsePartition(metadata.partition, category, format);
+
+                var fieldNames = metadata.schema.Keys.ToList();
+                var fieldTypes = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in metadata.schema)
                 {
-                    string metaJson = File.ReadAllText(metadataPath);
-                    metadata = JsonSerializer.Deserialize<MetadataModel>(metaJson);
-                }
-                catch
-                {
-                    // 容错忽略反序列化错误，回退到推断
+                    fieldTypes[kvp.Key] = MapSchemaType(kvp.Value);
                 }
 
-                if (metadata != null && metadata.schema != null)
-                {
-                    StorageFormat format = ParseFormat(metadata.format);
-                    StorageLayout layout = ParseLayout(metadata.layout);
-                    TableCategory category = ParseCategory(metadata.category);
-                    PartitionMode partition = ParsePartition(metadata.partition, category, format);
-
-                    var fieldNames = metadata.schema.Keys.ToList();
-                    var fieldTypes = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var kvp in metadata.schema)
-                    {
-                        fieldTypes[kvp.Key] = MapSchemaType(kvp.Value);
-                    }
-
-                    var nullableFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    if (metadata.nullable_fields != null)
-                    {
-                        foreach (var f in metadata.nullable_fields)
-                        {
-                            if (!string.IsNullOrWhiteSpace(f)) nullableFields.Add(f.Trim());
-                        }
-                    }
-
-                    return new TableMetadata(tableId, tableDir, metadataPath, format, layout, fieldNames, fieldTypes, category, partition, nullableFields);
-                }
+                return new TableMetadata(tableId, tableDir, metadataPath, format, layout, fieldNames, fieldTypes, category, partition, timeZone, attrs);
             }
 
             // 缺少 metadata.json 或未提供完整 schema 时委托给纯函数推断器
@@ -226,17 +278,50 @@ namespace CarrotBacktesting.NET.Data
             PartitionMode? prePartition = metadata?.partition != null ? ParsePartition(metadata.partition) : null;
             TableCategory? preCategory = metadata?.category != null ? ParseCategory(metadata.category) : null;
 
-            HashSet<string>? preNullable = null;
-            if (metadata?.nullable_fields != null)
+            return TableMetadataInferer.Infer(tableId, tableDir, metadataPath, preLayout, preFormat, prePartition, preCategory, timeZone, attrs);
+        }
+
+        private static MetadataModel? TryReadMetadataModel(string metadataPath)
+        {
+            if (!File.Exists(metadataPath)) return null;
+            try
             {
-                preNullable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var f in metadata.nullable_fields)
-                {
-                    if (!string.IsNullOrWhiteSpace(f)) preNullable.Add(f.Trim());
-                }
+                string metaJson = File.ReadAllText(metadataPath);
+                return JsonSerializer.Deserialize<MetadataModel>(metaJson);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException($"Failed to parse metadata.json at '{metadataPath}': {ex.Message}", ex);
+            }
+        }
+
+        private static IEnumerable<string> ResolveLeafFiles(string directoryPath, string ext, PartitionMode partition, string? symbol)
+        {
+            if (partition == PartitionMode.Symbol && !string.IsNullOrEmpty(symbol))
+            {
+                string filePath = Path.Combine(directoryPath, $"{symbol}.{ext}");
+                return File.Exists(filePath) ? new[] { filePath } : Array.Empty<string>();
             }
 
-            return TableMetadataInferer.Infer(tableId, tableDir, metadataPath, preLayout, preFormat, prePartition, preCategory, preNullable);
+            string searchPattern = $"*.{ext}";
+            return Directory.EnumerateFiles(directoryPath, searchPattern)
+                .Where(f => !Path.GetFileName(f).StartsWith('.'));
+        }
+
+        private static bool IsHiddenOrTempPath(string filePath, string rootDir)
+        {
+            string fileName = Path.GetFileName(filePath);
+            if (fileName.StartsWith('.') || fileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            string rel = Path.GetRelativePath(rootDir, filePath);
+            foreach (var part in rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            {
+                if (part.StartsWith('.') || part.StartsWith('_')) return true;
+            }
+            return false;
         }
 
         private static StorageFormat ParseFormat(string? formatStr)
@@ -317,21 +402,30 @@ namespace CarrotBacktesting.NET.Data
             {
                 string dirName = Path.GetFileName(yearDir);
                 var match = YearRegex.Match(dirName);
-                if (match.Success && int.TryParse(match.Groups[1].Value, out int year))
+                if (!match.Success || !int.TryParse(match.Groups[1].Value, out int year)) continue;
+
+                var months = new List<HiveMonthInfo>();
+                foreach (var monthDir in Directory.EnumerateDirectories(yearDir))
                 {
-                    var months = new List<HiveMonthInfo>();
-                    foreach (var monthDir in Directory.EnumerateDirectories(yearDir))
+                    string monthSub = Path.GetFileName(monthDir);
+                    var mMatch = MonthRegex.Match(monthSub);
+                    if (!mMatch.Success || !int.TryParse(mMatch.Groups[1].Value, out int month) || month < 1 || month > 12) continue;
+
+                    var days = new List<HiveDayInfo>();
+                    foreach (var dayDir in Directory.EnumerateDirectories(monthDir))
                     {
-                        string monthSub = Path.GetFileName(monthDir);
-                        var mMatch = MonthRegex.Match(monthSub);
-                        if (mMatch.Success && int.TryParse(mMatch.Groups[1].Value, out int month) && month >= 1 && month <= 12)
+                        string daySub = Path.GetFileName(dayDir);
+                        var dMatch = DayRegex.Match(daySub);
+                        if (dMatch.Success && int.TryParse(dMatch.Groups[1].Value, out int day) && day >= 1 && day <= 31)
                         {
-                            months.Add(new HiveMonthInfo(month, monthDir));
+                            days.Add(new HiveDayInfo(day, dayDir));
                         }
                     }
-                    months.Sort((a, b) => a.Month.CompareTo(b.Month));
-                    partitions.Add(new HivePartitionInfo(year, yearDir, months));
+                    days.Sort((a, b) => a.Day.CompareTo(b.Day));
+                    months.Add(new HiveMonthInfo(month, monthDir, days));
                 }
+                months.Sort((a, b) => a.Month.CompareTo(b.Month));
+                partitions.Add(new HivePartitionInfo(year, yearDir, months));
             }
 
             partitions.Sort((a, b) => a.Year.CompareTo(b.Year));
@@ -361,20 +455,54 @@ namespace CarrotBacktesting.NET.Data
         {
             public int Month { get; }
             public string DirectoryPath { get; }
-            public HiveMonthInfo(int month, string directoryPath)
+            public IReadOnlyList<HiveDayInfo> Days { get; }
+            public HiveMonthInfo(int month, string directoryPath, IReadOnlyList<HiveDayInfo> days)
             {
                 Month = month;
+                DirectoryPath = directoryPath;
+                Days = days;
+            }
+        }
+
+        private sealed class HiveDayInfo
+        {
+            public int Day { get; }
+            public string DirectoryPath { get; }
+            public HiveDayInfo(int day, string directoryPath)
+            {
+                Day = day;
                 DirectoryPath = directoryPath;
             }
         }
 
+        private static IReadOnlyDictionary<string, string>? ParseAttrs(Dictionary<string, JsonElement>? rawAttrs)
+        {
+            if (rawAttrs == null || rawAttrs.Count == 0) return null;
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in rawAttrs)
+            {
+                if (kvp.Value.ValueKind == JsonValueKind.Null || kvp.Value.ValueKind == JsonValueKind.Undefined)
+                    continue;
+                string? val = kvp.Value.ValueKind == JsonValueKind.String
+                    ? kvp.Value.GetString()
+                    : kvp.Value.ToString();
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    result[kvp.Key] = val.Trim();
+                }
+            }
+            return result.Count > 0 ? result : null;
+        }
+
         private class MetadataModel
         {
+            public string? table_id { get; set; }
             public string? format { get; set; }
             public string? layout { get; set; }
             public string? category { get; set; }
             public string? partition { get; set; }
-            public List<string>? nullable_fields { get; set; }
+            public string? timezone { get; set; }
+            public Dictionary<string, JsonElement>? attrs { get; set; }
             public Dictionary<string, string>? schema { get; set; }
         }
     }

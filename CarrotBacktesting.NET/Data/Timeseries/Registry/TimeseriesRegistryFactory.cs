@@ -55,7 +55,8 @@ namespace CarrotBacktesting.NET.Data
             IEnumerable<TimeseriesConfig> configs,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            bool isLive = false)
+            bool isLive = false,
+            CacheConfig? globalCache = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentNullException.ThrowIfNull(configs);
@@ -81,7 +82,7 @@ namespace CarrotBacktesting.NET.Data
             var primaryConfig = configList.First(c => c.Primary);
 
             // 2. 装配主表
-            var primaryTable = TimeseriesTableFactory.Create(resolver, primaryConfig, isPrimary: true, startDate, endDate, isLive, subRowMap: null);
+            var primaryTable = TimeseriesTableFactory.Create(resolver, primaryConfig, isPrimary: true, startDate, endDate, isLive, subRowMap: null, globalCache: globalCache);
             var subTables = new List<ITimeseriesTable>();
 
             try
@@ -94,10 +95,10 @@ namespace CarrotBacktesting.NET.Data
                         continue;
                     }
 
-                    var subNullable = cfg.NullableFields != null
-                        ? new HashSet<string>(cfg.NullableFields, StringComparer.OrdinalIgnoreCase)
+                    var subRequired = cfg.RequiredFields != null
+                        ? new HashSet<string>(cfg.RequiredFields, StringComparer.OrdinalIgnoreCase)
                         : null;
-                    var subSource = TimeseriesSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, cfg.TimeZone, subNullable);
+                    var subSource = TimeseriesSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, cfg.TimeZone, subRequired);
 
                     // 计算当前子表在主表各时间步的有效行索引映射
                     int[] subRowMap = TimeseriesTimelineRouter.BuildAsOfMap(
@@ -105,14 +106,16 @@ namespace CarrotBacktesting.NET.Data
                         subSource.TradeDates,
                         cfg.TimeOffset);
 
-                    var subOptions = cfg.ToCacheOptions(resolver.StorageRoot, isLive);
-                    var subTable = TimeseriesTableFactory.Create(
+                    var subOptions = globalCache?.ToCacheOptions(isLive) ?? TimeseriesCacheOptions.Default;
+                    string subCacheKey = TimeseriesTableFactory.BuildRangeScopedTableKey(cfg.TableId, startDate, endDate);
+                    var subManagerFactory = TimeseriesTableFactory.CreateManagerFactory(subSource, subSource, subCacheKey, subOptions);
+                    var subTable = new TimeseriesTable(
                         cfg.TableId,
                         isPrimary: false,
-                        source: subSource,
-                        options: subOptions,
-                        subRowMap: subRowMap,
-                        ownsSource: true);
+                        subSource,
+                        subManagerFactory,
+                        subRowMap,
+                        subSource);
 
                     // 预热显式声明的字段
                     if (cfg.Fields != null && cfg.Fields.Count > 0)

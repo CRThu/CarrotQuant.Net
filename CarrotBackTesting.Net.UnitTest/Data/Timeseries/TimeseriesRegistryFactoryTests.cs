@@ -24,13 +24,13 @@ namespace CarrotBackTesting.Net.UnitTest.Data
 
             var customOptions = new TimeseriesCacheOptions
             {
-                StorageRoot = storageRoot,
-                PageSize = 2048,
+                CacheDir = storageRoot,
+                ChunkMb = 32,
                 EnableCache = false,
                 RefreshMode = CacheRefreshMode.Lazy,
                 Compression = CacheCompression.Lz4,
                 CommitBatchSize = 32,
-                MaxPages = 8,
+                MaxChunks = 8,
                 Prefetch = false,
                 IsLive = true
             };
@@ -52,11 +52,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             var storageRoot = Path.Combine(AppContext.BaseDirectory, "TestData", "test_data_root", "csv");
             var config = new TimeseriesConfig
             {
-                TableId = "ashare.kline.1d.raw.baostock",
-                Cache = false,
-                PageSize = 4096,
-                MaxPages = 4,
-                Prefetch = false
+                TableId = "ashare.kline.1d.raw.baostock"
             };
 
             var resolver = new StorageResolver(storageRoot);
@@ -81,7 +77,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             ((System.IDisposable)registry2).Dispose();
         }
 
-        public class FactoryNullableKlineSample
+        public class FactoryRequiredFieldKlineSample
         {
             public string Symbol { get; set; } = "sh.600000";
             public DateTime Date { get; set; }
@@ -89,7 +85,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
         }
 
         [TestMethod]
-        public async Task TimeseriesRegistryFactory_WithNullableFieldsInConfig_AllowsNullInParquet()
+        public async Task TimeseriesRegistryFactory_WithRequiredFieldsInConfig_AllowsNullInParquet()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "test_factory_nullable_" + Guid.NewGuid().ToString("N"));
             string tableDir = Path.Combine(tempDir, "test_table");
@@ -97,7 +93,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
 
             try
             {
-                var samples = new List<FactoryNullableKlineSample>
+                var samples = new List<FactoryRequiredFieldKlineSample>
                 {
                     new() { Symbol = "sh.600000", Date = new DateTime(2025, 1, 2), Close = null },
                     new() { Symbol = "sh.600000", Date = new DateTime(2025, 1, 3), Close = 30.0 }
@@ -109,11 +105,10 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                     await Parquet.Serialization.ParquetSerializer.SerializeAsync(samples, fs);
                 }
 
-                // 1. 未配置 NullableFields 时，读取时必须抛出方案 C 诊断异常
+                // 1. 未配置 RequiredFields 时，读取时必须抛出诊断异常
                 var strictConfig = new TimeseriesConfig
                 {
-                    TableId = "test_table",
-                    Cache = false
+                    TableId = "test_table"
                 };
                 var strictRegistry = TimeseriesRegistryFactory.Create(new StorageResolver(tempDir), strictConfig);
                 var ex = Assert.ThrowsException<InvalidDataException>(() =>
@@ -123,12 +118,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 Assert.IsTrue(ex.Message.Contains("Close") && ex.Message.Contains("共 1/2 行无效"));
                 ((System.IDisposable)strictRegistry).Dispose();
 
-                // 2. 在 TimeseriesConfig 中声明 NullableFields 白名单，允许并映射为 NaN
+                // 2. 在 TimeseriesConfig 中显式覆写 RequiredFields 为空列表，允许 Close 缺省并映射为 NaN
                 var allowConfig = new TimeseriesConfig
                 {
                     TableId = "test_table",
-                    Cache = false,
-                    NullableFields = new List<string> { "Close" }
+                    RequiredFields = new List<string>()
                 };
                 var allowRegistry = TimeseriesRegistryFactory.Create(new StorageResolver(tempDir), allowConfig);
                 var matrix = allowRegistry.Primary.GetMatrix<double>("Close");

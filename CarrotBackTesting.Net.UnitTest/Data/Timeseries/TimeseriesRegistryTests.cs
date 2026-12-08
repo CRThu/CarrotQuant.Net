@@ -144,8 +144,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 1. 首次加载（缓存未命中，从源数据构建并写入磁盘缓存）
             var lazyOptions = new TimeseriesCacheOptions
             {
-                StorageRoot = _tempCacheDir,
-                PageSize = 1024,
+                CacheDir = _tempCacheDir,
                 EnableCache = true,
                 RefreshMode = CacheRefreshMode.Lazy
             };
@@ -174,8 +173,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 3. 强制刷新测试（force 模式清空并重新构建）
             var forceOptions = new TimeseriesCacheOptions
             {
-                StorageRoot = _tempCacheDir,
-                PageSize = 1024,
+                CacheDir = _tempCacheDir,
                 EnableCache = true,
                 RefreshMode = CacheRefreshMode.Force
             };
@@ -205,8 +203,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
 
             var lazyOptions = new TimeseriesCacheOptions
             {
-                StorageRoot = _tempCacheDir,
-                PageSize = 1024,
+                CacheDir = _tempCacheDir,
                 EnableCache = true,
                 RefreshMode = CacheRefreshMode.Lazy
             };
@@ -262,8 +259,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mockSource,
                 new TimeseriesCacheOptions
                 {
-                    StorageRoot = _tempCacheDir,
-                    PageSize = 1024,
+                    CacheDir = _tempCacheDir,
                     EnableCache = true,
                     RefreshMode = CacheRefreshMode.Force
                 },
@@ -279,8 +275,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mockSource,
                 new TimeseriesCacheOptions
                 {
-                    StorageRoot = _tempCacheDir,
-                    PageSize = 1024,
+                    CacheDir = _tempCacheDir,
                     EnableCache = true,
                     RefreshMode = CacheRefreshMode.Lazy
                 },
@@ -316,15 +311,15 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 1. 初始化 provider 并载入
             using (var provider = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
                 tableId))
             {
                 var buffer = provider.Primary.GetMatrix<double>("close");
                 Assert.AreEqual(1, buffer.RowCount);
 
-                // 通过门面追加实时行
+                // 通过门面追加实时行（使用与重启后源一致的日期时间戳）
                 double[] newRow = new double[] { 88.8, 99.9 };
-                provider.AppendRow("close", DateTime.UtcNow, newRow);
+                provider.AppendRow("close", new DateTime(2025, 1, 3), newRow);
                 var manager = provider.GetCacheManager("close");
 
                 Assert.IsTrue(manager.IsDirty);
@@ -339,7 +334,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             mockSource.DatesList.Add(new DateTime(2025, 1, 3));
             using (var providerRestart = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
                 tableId))
             {
                 var buffer = providerRestart.Primary.GetMatrix<double>("close");
@@ -363,7 +358,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 1. auto 模式首次写入
             using (var provider1 = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
                 tableId))
             {
                 var buf = provider1.Primary.GetMatrix<double>("close");
@@ -373,7 +368,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             // 2. auto 模式同维度命中
             using (var provider2 = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
                 tableId))
             {
                 var buf = provider2.Primary.GetMatrix<double>("close");
@@ -384,7 +379,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             mockSource.SymbolsList.Add("sh.600001");
             using (var provider3 = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Auto },
                 tableId))
             {
                 var buf = provider3.Primary.GetMatrix<double>("close");
@@ -401,7 +396,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
 
             using (var provider4 = TimeseriesRegistryFactory.Create(
                 mockSource,
-                new TimeseriesCacheOptions { StorageRoot = _tempCacheDir, PageSize = 64, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
+                new TimeseriesCacheOptions { CacheDir = _tempCacheDir, EnableCache = true, RefreshMode = CacheRefreshMode.Lazy },
                 tableId))
             {
                 var buf = provider4.Primary.GetMatrix<double>("close");

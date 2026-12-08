@@ -210,19 +210,19 @@ public interface IFieldTable : IEnumerable<KeyValuePair<string, IReadOnlyList<ID
 - `StorageLayout`: `Hive` 分区布局或 `Flat` 单目录布局；
 - `Category`: `Timeseries`、`Event` 或 `Field`；
 - `PartitionMode`: `Symbol` 拆分或 `None` 单文件；
-- `Schema`: 强类型字段映射；
-- `NullableFields`: 允许放行空值的白名单集合。
+- `TimeZone`: 可选表级市场时区标识（来自 `metadata.json["timezone"]`）；
+- `Attrs`: 可选表级结构化属性字典（来自 `metadata.json["attrs"]`，例如当 `attrs["adj"]` 为 `"post"`/`"pre"` 时阻断双重复权）；
+- `Schema`: 强类型字段映射。
 
 ### 2. 无状态流式样本推断 (TableMetadataInferer)
 当物理表目录下缺失 `metadata.json` 时：
-- `TableMetadataInferer` 作为无状态静态纯函数，流式嗅探首个样本数据文件（CSV 仅读首行表头与前 5 行样本，Parquet 读取 FileMetaData 的 Schema）；
+- `TableMetadataInferer` 作为无状态静态纯函数，复用 `StorageResolver` 的拓扑与样本探测逻辑，流式嗅探首个样本数据文件；
 - 结合命名规范（如 Table ID 包含 `.kline.` 则推断为 Timeseries，包含 `.concept.` 则推断为 Field）完成缺省推断；
 - 用完即走，不保留任何内部实例状态。
 
-### 3. 物理寻址与直通优化 (StorageResolver)
-- **双缓存隔离**：内部独立维护 `_metadataCache`（元数据字典）与 `_topologyCache`（物理目录拓扑结构字典）；随实例销毁被 GC 安全回收，退出零脏状态；
-- **直通优化 (Bypass Hash Lookup)**：数据源底层（如 `ParquetTimeseriesSource`）直接持有不可变 `TableMetadata` 实例，在冷块加载调用 `ResolvePhysicalFiles(_metadata, ...)` 时，直通跳过字典哈希寻址，将物理寻址耗时降为 $O(1)$；
-- **年份分区剪枝 (Partition Pruning)**：当回测指定了起止时间时，仅扫描命中年份的分区目录，大幅缩减冷启动耗时。
+### 3. 物理寻址与多挂载点直通优化 (StorageResolver)
+- **多挂载点跨区索引 (`Mounts`)**：支持按优先级挂载多个物理数据区（如 `offline` / `living` / `external`），优先读取 `metadata.json["table_id"]` 建立逻辑表映射（First-match wins）；
+- **三级分区剪枝 (Year/Month/Day Pruning)**：支持 `Flat`、`year=`、`year=/month=`、`year=/month=/day=` 全级目录剪枝，并沿用已固化的缓存分块大小与独立外置 `data.cache.dir`。
 
 ---
 

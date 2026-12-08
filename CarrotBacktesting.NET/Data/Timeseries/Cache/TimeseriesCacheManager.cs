@@ -1,7 +1,10 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using CarrotBacktesting.NET.Abstraction.Data;
 
 namespace CarrotBacktesting.NET.Data
@@ -48,9 +51,9 @@ namespace CarrotBacktesting.NET.Data
         int UncommittedRowCount { get; }
 
         /// <summary>
-        /// 最大常驻内存页数（0 表示不设上限全量常驻）。
+        /// 最大常驻内存分块数（0 表示不设上限全量常驻）。
         /// </summary>
-        int MaxPages { get; }
+        int MaxChunks { get; }
 
         /// <summary>
         /// 当前常驻内存窗口的最老有效基准行号。
@@ -101,7 +104,7 @@ namespace CarrotBacktesting.NET.Data
         private readonly int _pageSize;
         private readonly CacheRefreshMode _refreshMode;
         private readonly int _commitBatchSize;
-        private readonly int _maxPages;
+        private readonly int _maxChunks;
         private readonly bool _prefetch;
         private readonly bool _isLive;
         private readonly bool _canPrefetch;
@@ -117,6 +120,7 @@ namespace CarrotBacktesting.NET.Data
         private Task<T[]>? _prefetchTask;
         private int _prefetchedPageIndex = -1;
         private int _loadedMaxPageIndex = -1;
+        private readonly CancellationTokenSource _disposeCts = new();
 
         /// <inheritdoc />
         public string FieldName => _fieldName;
@@ -135,7 +139,7 @@ namespace CarrotBacktesting.NET.Data
         }
 
         /// <inheritdoc />
-        public int MaxPages => _maxPages;
+        public int MaxChunks => _maxChunks;
 
         /// <summary>
         /// 是否允许异步预读（回测且未显式禁用时为 true；实盘 Living 下强制为 false）。
@@ -200,7 +204,8 @@ namespace CarrotBacktesting.NET.Data
             IMarketMetadata metadata,
             ITimeseriesSource source,
             ITimeseriesCache? store = null,
-            TimeseriesCacheOptions? options = null)
+            TimeseriesCacheOptions? options = null,
+            int? pageSize = null)
         {
             var opt = options ?? TimeseriesCacheOptions.Default;
             _fieldName = fieldName ?? throw new ArgumentNullException(nameof(fieldName));
@@ -210,10 +215,14 @@ namespace CarrotBacktesting.NET.Data
                 : new DynamicMarketMetadata(metadata);
             _source = source ?? throw new ArgumentNullException(nameof(source));
             _store = store;
-            _pageSize = opt.PageSize > 0 ? opt.PageSize : 4096;
+            _pageSize = pageSize is > 0
+                ? pageSize.Value
+                : (store != null && store.PageSize > 0
+                    ? store.PageSize
+                    : opt.ResolveChunkRows(_metadata.Symbols.Count, Unsafe.SizeOf<T>(), _metadata.TradeDates.Count));
             _refreshMode = opt.RefreshMode;
             _commitBatchSize = opt.CommitBatchSize > 0 ? opt.CommitBatchSize : 64;
-            _maxPages = opt.MaxPages > 0 ? opt.MaxPages : 4;
+            _maxChunks = opt.MaxChunks > 0 ? opt.MaxChunks : 0;
             _prefetch = opt.Prefetch;
             _isLive = opt.IsLive;
             _canPrefetch = opt.Prefetch && !opt.IsLive;
@@ -265,7 +274,7 @@ namespace CarrotBacktesting.NET.Data
             }
 
             // 2. 检查是否达到预读阈值（后 25%），自动触发后台异步预读下一块（实盘与禁用预读时物理熔断）
-            if (_canPrefetch && _maxPages > 0 && rowInPage >= (_pageSize * 3 / 4))
+            if (_canPrefetch && _maxChunks > 0 && rowInPage >= (_pageSize * 3 / 4))
             {
                 int nextPrefetchPage = targetPage + 1;
                 int totalPages = (_totalRows + _pageSize - 1) / _pageSize;
@@ -274,10 +283,14 @@ namespace CarrotBacktesting.NET.Data
                 {
                     lock (_gate)
                     {
-                        if (nextPrefetchPage < totalPages && nextPrefetchPage != _prefetchedPageIndex && _prefetchTask == null)
+                        if (nextPrefetchPage < totalPages && nextPrefetchPage != _prefetchedPageIndex && _prefetchTask == null && !_disposeCts.IsCancellationRequested)
                         {
                             _prefetchedPageIndex = nextPrefetchPage;
-                            _prefetchTask = Task.Run(() => LoadChunkData(nextPrefetchPage));
+                            _prefetchTask = Task.Run(() =>
+                            {
+                                if (_disposeCts.IsCancellationRequested) return Array.Empty<T>();
+                                return LoadChunkData(nextPrefetchPage);
+                            }, _disposeCts.Token);
                         }
                     }
                 }
@@ -551,10 +564,7 @@ namespace CarrotBacktesting.NET.Data
                 if (_refreshMode == CacheRefreshMode.Force)
                 {
                     _store.Clear(_fieldName);
-                    using (var fullMat = LoadFromSource(totalDays))
-                    {
-                        _store.WriteMatrix(_fieldName, fullMat, _metadata.Symbols, _metadata.TradeDates);
-                    }
+                    _store.WriteFromSource<T>(_fieldName, _source, _metadata.Symbols, _metadata.TradeDates);
                     _matrix = InitializeMatrix(totalDays);
                     _committedRowCount = totalDays;
                     _uncommittedDates.Clear();
@@ -563,7 +573,7 @@ namespace CarrotBacktesting.NET.Data
                 }
                 else if (_refreshMode == CacheRefreshMode.Auto)
                 {
-                    if (_store.IsCompatible(_fieldName, _metadata.Symbols, typeof(T), out var meta))
+                    if (_store.IsCompatible(_fieldName, _metadata.Symbols, typeof(T), out var meta, _metadata.TradeDates))
                     {
                         if (meta!.RowCount >= totalDays)
                         {
@@ -581,10 +591,7 @@ namespace CarrotBacktesting.NET.Data
                         }
                     }
 
-                    using (var fallbackMat = LoadFromSource(totalDays))
-                    {
-                        _store.WriteMatrix(_fieldName, fallbackMat, _metadata.Symbols, _metadata.TradeDates);
-                    }
+                    _store.WriteFromSource<T>(_fieldName, _source, _metadata.Symbols, _metadata.TradeDates);
                     _matrix = InitializeMatrix(totalDays);
                     _committedRowCount = totalDays;
                     _uncommittedDates.Clear();
@@ -593,7 +600,7 @@ namespace CarrotBacktesting.NET.Data
                 }
                 else // lazy
                 {
-                    if (_store.IsCompatible(_fieldName, _metadata.Symbols, typeof(T), out var meta))
+                    if (_store.IsCompatible(_fieldName, _metadata.Symbols, typeof(T), out var meta, _metadata.TradeDates) && meta!.RowCount >= totalDays)
                     {
                         try
                         {
@@ -615,10 +622,7 @@ namespace CarrotBacktesting.NET.Data
                         }
                     }
 
-                    using (var fallbackMat = LoadFromSource(totalDays))
-                    {
-                        _store.WriteMatrix(_fieldName, fallbackMat, _metadata.Symbols, _metadata.TradeDates);
-                    }
+                    _store.WriteFromSource<T>(_fieldName, _source, _metadata.Symbols, _metadata.TradeDates);
                     _matrix = InitializeMatrix(totalDays);
                     _committedRowCount = totalDays;
                     _uncommittedDates.Clear();
@@ -638,12 +642,12 @@ namespace CarrotBacktesting.NET.Data
         {
             _totalRows = totalRows;
             int totalPages = (totalRows + _pageSize - 1) / _pageSize;
-            int initialPages = (_maxPages > 0 && totalPages > _maxPages) 
-                ? _maxPages 
+            int initialPages = (_maxChunks > 0 && totalPages > _maxChunks) 
+                ? _maxChunks 
                 : totalPages;
             int initialRows = Math.Min(totalRows, initialPages * _pageSize);
 
-            var matrix = new ChunkMatrix2D<T>(_metadata.Symbols.Count, _pageSize, initialRows, _maxPages);
+            var matrix = new ChunkMatrix2D<T>(_metadata.Symbols.Count, _pageSize, initialRows, _maxChunks);
             int width = _metadata.Symbols.Count;
 
             for (int p = 0; p < initialPages; p++)
@@ -701,32 +705,11 @@ namespace CarrotBacktesting.NET.Data
             }
         }
 
-        private ChunkMatrix2D<T> LoadFromSource(int totalDays)
-        {
-            var matrix = new ChunkMatrix2D<T>(_metadata.Symbols.Count, _pageSize, totalDays, maxPages: 0);
-
-            T[] temp = ArrayPool<T>.Shared.Rent(totalDays);
-            try
-            {
-                for (int colIdx = 0; colIdx < _metadata.Symbols.Count; colIdx++)
-                {
-                    string symbol = _metadata.Symbols[colIdx];
-                    _source.ReadSymbolSeries(symbol, _fieldName, 0, totalDays, temp.AsSpan(0, totalDays));
-                    matrix.SetColumn(0, colIdx, temp.AsSpan(0, totalDays));
-                }
-            }
-            finally
-            {
-                ArrayPool<T>.Shared.Return(temp);
-            }
-
-            return matrix;
-        }
-
         /// <inheritdoc />
         public void Dispose()
         {
             if (_disposed) return;
+            _disposeCts.Cancel();
             lock (_gate)
             {
                 if (_disposed) return;
@@ -736,7 +719,7 @@ namespace CarrotBacktesting.NET.Data
                 {
                     if (_prefetchTask != null)
                     {
-                        try { _prefetchTask.Wait(500); } catch { }
+                        try { _prefetchTask.Wait(); } catch { }
                         _prefetchTask = null;
                     }
 
@@ -749,10 +732,13 @@ namespace CarrotBacktesting.NET.Data
                 {
                     // 防御性释放
                 }
-
-                _matrix?.Dispose();
-                _matrix = null;
-                _disposed = true;
+                finally
+                {
+                    _disposed = true;
+                    _matrix?.Dispose();
+                    _matrix = null;
+                    _disposeCts.Dispose();
+                }
             }
         }
     }

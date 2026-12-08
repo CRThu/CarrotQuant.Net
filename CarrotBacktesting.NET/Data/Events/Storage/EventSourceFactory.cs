@@ -20,15 +20,15 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(metadata);
             ArgumentNullException.ThrowIfNull(resolver);
 
             return metadata.Format switch
             {
-                StorageFormat.Csv => _csvSource.LoadTable(metadata, resolver, startDate, endDate, nullableFields),
-                StorageFormat.Parquet => _parquetSource.LoadTable(metadata, resolver, startDate, endDate, nullableFields),
+                StorageFormat.Csv => _csvSource.LoadTable(metadata, resolver, startDate, endDate, requiredFields),
+                StorageFormat.Parquet => _parquetSource.LoadTable(metadata, resolver, startDate, endDate, requiredFields),
                 _ => throw new NotSupportedException($"Unsupported event storage format: '{metadata.Format}' for table '{metadata.TableId}'.")
             };
         }
@@ -41,26 +41,39 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
 
             var metadata = resolver.GetMetadata(tableId);
-            return Create(metadata, resolver, startDate, endDate, nullableFields);
+            return Create(metadata, resolver, startDate, endDate, requiredFields);
         }
 
         /// <summary>
-        /// 基于存储根目录快速构建事件表。
+        /// 基于单个数据挂载目录快速构建事件表。
         /// </summary>
         public static IEventTable Create(
-            string storageRoot,
+            string mount,
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
-            return Create(new StorageResolver(storageRoot), tableId, startDate, endDate, nullableFields);
+            return Create(new StorageResolver(mount), tableId, startDate, endDate, requiredFields);
+        }
+
+        /// <summary>
+        /// 基于多数据挂载目录快速构建事件表。
+        /// </summary>
+        public static IEventTable Create(
+            System.Collections.Generic.IEnumerable<string> mounts,
+            string tableId,
+            MarketTime? startDate = null,
+            MarketTime? endDate = null,
+            IReadOnlySet<string>? requiredFields = null)
+        {
+            return Create(new StorageResolver(mounts), tableId, startDate, endDate, requiredFields);
         }
     }
 }

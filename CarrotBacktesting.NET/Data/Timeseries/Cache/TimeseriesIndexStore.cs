@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -25,9 +26,11 @@ namespace CarrotBacktesting.NET.Data
         /// </summary>
         public const string TimeIndexFileName = "time.idx";
 
+        private static readonly ConcurrentDictionary<string, object> _dirLocks = new(StringComparer.OrdinalIgnoreCase);
+
         private readonly string _storeRoot;
         private readonly string _tableId;
-        private readonly object _gate = new();
+        private readonly object _gate;
 
         /// <summary>
         /// 持久化物理根目录路径。
@@ -57,6 +60,7 @@ namespace CarrotBacktesting.NET.Data
 
             _storeRoot = Path.GetFullPath(storeRoot);
             _tableId = tableId;
+            _gate = _dirLocks.GetOrAdd(GetTableDir(), _ => new object());
         }
 
         /// <summary>
@@ -122,7 +126,7 @@ namespace CarrotBacktesting.NET.Data
             string tableDir = GetTableDir();
             Directory.CreateDirectory(tableDir);
             string path = GetSymbolsIndexPath();
-            string tmpPath = path + ".tmp";
+            string tmpPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
             lock (_gate)
             {
@@ -170,8 +174,16 @@ namespace CarrotBacktesting.NET.Data
                     }
                 }
 
-                File.WriteAllLines(tmpPath, symbols, new UTF8Encoding(false));
-                File.Move(tmpPath, path, overwrite: true);
+                try
+                {
+                    File.WriteAllLines(tmpPath, symbols, new UTF8Encoding(false));
+                    File.Move(tmpPath, path, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    throw;
+                }
             }
         }
 
@@ -213,7 +225,7 @@ namespace CarrotBacktesting.NET.Data
             string tableDir = GetTableDir();
             Directory.CreateDirectory(tableDir);
             string path = GetTimeIndexPath();
-            string tmpPath = path + ".tmp";
+            string tmpPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
             lock (_gate)
             {
@@ -258,39 +270,47 @@ namespace CarrotBacktesting.NET.Data
                     }
                 }
 
-                using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                try
                 {
-                    if (tradeDates is MarketTime[] array)
+                    using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                     {
-                        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(array.AsSpan());
-                        fs.Write(bytes);
-                    }
-                    else if (tradeDates is List<MarketTime> list)
-                    {
-                        ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(list));
-                        fs.Write(bytes);
-                    }
-                    else
-                    {
-                        int byteCount = tradeDates.Count * sizeof(long);
-                        byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
-                        try
+                        if (tradeDates is MarketTime[] array)
                         {
-                            Span<MarketTime> span = MemoryMarshal.Cast<byte, MarketTime>(rented.AsSpan(0, byteCount));
-                            for (int i = 0; i < tradeDates.Count; i++)
+                            ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(array.AsSpan());
+                            fs.Write(bytes);
+                        }
+                        else if (tradeDates is List<MarketTime> list)
+                        {
+                            ReadOnlySpan<byte> bytes = MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(list));
+                            fs.Write(bytes);
+                        }
+                        else
+                        {
+                            int byteCount = tradeDates.Count * sizeof(long);
+                            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+                            try
                             {
-                                span[i] = tradeDates[i];
+                                Span<MarketTime> span = MemoryMarshal.Cast<byte, MarketTime>(rented.AsSpan(0, byteCount));
+                                for (int i = 0; i < tradeDates.Count; i++)
+                                {
+                                    span[i] = tradeDates[i];
+                                }
+                                fs.Write(rented.AsSpan(0, byteCount));
                             }
-                            fs.Write(rented.AsSpan(0, byteCount));
-                        }
-                        finally
-                        {
-                            ArrayPool<byte>.Shared.Return(rented);
+                            finally
+                            {
+                                ArrayPool<byte>.Shared.Return(rented);
+                            }
                         }
                     }
-                }
 
-                File.Move(tmpPath, path, overwrite: true);
+                    File.Move(tmpPath, path, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    throw;
+                }
             }
         }
 

@@ -169,7 +169,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data.Timeseries
             Assert.AreEqual("close", mgrNoCache.FieldName);
 
             // 2. 启用缓存但无 storageRoot 时安全降级为纯内存
-            var memoryOnlyOpt = new TimeseriesCacheOptions { EnableCache = true, StorageRoot = "" };
+            var memoryOnlyOpt = new TimeseriesCacheOptions { EnableCache = true, CacheDir = "" };
             var factoryMemory = TimeseriesTableFactory.CreateManagerFactory(source, null, "primary", memoryOnlyOpt);
             using var mgrMemory = factoryMemory("close", typeof(double));
             Assert.IsNotNull(mgrMemory);
@@ -178,28 +178,29 @@ namespace CarrotBackTesting.Net.UnitTest.Data.Timeseries
         [TestMethod]
         public void TimeseriesCacheOptions_ToCacheOptions_Derivation()
         {
-            var config = new TimeseriesConfig
+            var config = new CacheConfig
             {
-                TableId = "ashare.kline.1d",
-                PageSize = 2048,
-                Cache = true,
+                Dir = "D:/test_root",
+                Enabled = true,
                 Refresh = CacheRefreshMode.Force,
-                MaxPages = 8,
                 Prefetch = true
             };
 
-            // 回测模式：Prefetch 保持 true
-            var backtestOpt = config.ToCacheOptions("D:/test_root", isLive: false);
-            Assert.AreEqual("D:/test_root", backtestOpt.StorageRoot);
+            // 回测模式：Prefetch 保持 true，MaxChunks 默认 4
+            var backtestOpt = config.ToCacheOptions(isLive: false);
+            Assert.AreEqual("D:/test_root", backtestOpt.CacheDir);
             Assert.IsTrue(backtestOpt.EnableCache);
-            Assert.AreEqual(2048, backtestOpt.PageSize);
             Assert.AreEqual(CacheRefreshMode.Force, backtestOpt.RefreshMode);
-            Assert.AreEqual(8, backtestOpt.MaxPages);
+            Assert.AreEqual(4, backtestOpt.MaxChunks);
             Assert.IsTrue(backtestOpt.Prefetch);
             Assert.IsFalse(backtestOpt.IsLive);
 
+            // 验证按时间区间生成隔离缓存键
+            Assert.AreEqual(Path.Combine("ashare.kline.1d", "all"), TimeseriesTableFactory.BuildRangeScopedTableKey("ashare.kline.1d", null, null));
+            Assert.AreEqual(Path.Combine("ashare.kline.1d", "20240101_20240630"), TimeseriesTableFactory.BuildRangeScopedTableKey("ashare.kline.1d", new MarketTime(2024, 1, 1), new MarketTime(2024, 6, 30)));
+
             // 实盘模式：IsLive 为 true，驱动 CacheManager 时强制一票否决预读
-            var liveOpt = config.ToCacheOptions("D:/test_root", isLive: true);
+            var liveOpt = config.ToCacheOptions(isLive: true);
             Assert.IsTrue(liveOpt.IsLive);
 
             var source = new DummySource();

@@ -32,7 +32,7 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>()
         };
 
@@ -45,7 +45,7 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = null!
         };
 
@@ -58,14 +58,13 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
                 new()
                 {
                     TableId = "ashare.kline.1d.raw.baostock",
-                    Fields = new List<string> { "close", "volume" },
-                    Cache = false
+                    Fields = new List<string> { "close", "volume" }
                 }
             },
             Events = new List<EventStreamConfig>
@@ -113,13 +112,12 @@ public class DataLayerFactoryTests
 
         var config = new DataConfig
         {
-            Root = _parquetRoot,
+            Mounts = new List<string> { _parquetRoot },
             Timeseries = new List<TimeseriesConfig>
             {
                 new()
                 {
-                    TableId = "ashare.kline.1d.raw.baostock",
-                    Cache = false
+                    TableId = "ashare.kline.1d.raw.baostock"
                 }
             }
         };
@@ -148,11 +146,11 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
-                new() { TableId = "ashare.kline.1d.raw.baostock", Cache = false, Primary = true },
-                new() { TableId = "ashare.kline.5m.raw.baostock", Cache = false, Primary = true }
+                new() { TableId = "ashare.kline.1d.raw.baostock", Primary = true },
+                new() { TableId = "ashare.kline.5m.raw.baostock", Primary = true }
             }
         };
 
@@ -165,11 +163,11 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
-                new() { TableId = "ashare.kline.1d.raw.baostock", Cache = false },
-                new() { TableId = "ashare.kline.5m.raw.baostock", Cache = false }
+                new() { TableId = "ashare.kline.1d.raw.baostock" },
+                new() { TableId = "ashare.kline.5m.raw.baostock" }
             }
         };
 
@@ -185,10 +183,10 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
-                new() { TableId = "ashare.kline.1d.raw.baostock", Cache = false }
+                new() { TableId = "ashare.kline.1d.raw.baostock" }
             },
             Events = new List<EventStreamConfig>(),
             Fields = new List<FieldTableConfig>()
@@ -215,10 +213,10 @@ public class DataLayerFactoryTests
     {
         var config = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
-                new() { TableId = "ashare.kline.1d.raw.baostock", Cache = false }
+                new() { TableId = "ashare.kline.1d.raw.baostock" }
             },
             Events = new List<EventStreamConfig>
             {
@@ -261,16 +259,14 @@ public class DataLayerFactoryTests
             engine:
               mode: backtest
             data:
-              root: "./data"
+              mounts:
+                - "./data"
               timeseries:
                 - table_id: ashare.kline.1d.raw.baostock
-                  refresh: auto
-                  compression: none
               adjust:
                 mode: post
                 table_id: my_custom_adjustments
                 factor_field: factor
-                cache: false
             """;
 
         var config = SessionConfig.FromYaml(yaml);
@@ -279,10 +275,7 @@ public class DataLayerFactoryTests
         Assert.AreEqual(AdjustmentMode.Post, config.Data.Adjust.Mode);
         Assert.AreEqual("my_custom_adjustments", config.Data.Adjust.TableId);
         Assert.AreEqual("factor", config.Data.Adjust.FactorField);
-        Assert.IsFalse(config.Data.Adjust.Cache);
 
-        Assert.AreEqual(CacheRefreshMode.Auto, config.Data.Timeseries[0].Refresh);
-        Assert.AreEqual(CacheCompression.None, config.Data.Timeseries[0].Compression);
 
         // 重新序列化后必须包含 table_id 与强类型枚举
         string serialized = config.ToYaml();

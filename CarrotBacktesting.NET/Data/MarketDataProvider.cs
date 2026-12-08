@@ -67,7 +67,8 @@ public sealed class MarketDataProvider : IMarketDataProvider, IDisposable
         AdjustmentConfig adjustConfig,
         IStorageResolver? resolver = null,
         IEventRegistry? events = null,
-        IMonitor? monitor = null)
+        IMonitor? monitor = null,
+        CacheConfig? cacheConfig = null)
     {
         _timeseries = timeseries ?? throw new ArgumentNullException(nameof(timeseries));
         ArgumentNullException.ThrowIfNull(adjustConfig);
@@ -76,13 +77,27 @@ public sealed class MarketDataProvider : IMarketDataProvider, IDisposable
 
         if (adjustConfig.Mode == AdjustmentMode.Post)
         {
+            // 若元数据 attrs 显式标记为已复权（post/pre），阻断双重复权；缺失 attrs 或 adj 字段时安全放行
+            if (resolver != null && resolver.HasTable(timeseries.Primary.Name))
+            {
+                var primaryMeta = resolver.GetMetadata(timeseries.Primary.Name);
+                if (primaryMeta.Attrs.TryGetValue("adj", out var adjAttr) &&
+                    (adjAttr.Equals("post", StringComparison.OrdinalIgnoreCase) ||
+                     adjAttr.Equals("pre", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException(
+                        $"主时序表 '{primaryMeta.TableId}' 的 metadata.json attrs.adj='{adjAttr}' 表明其已是复权数据，禁止开启 AdjustmentMode.Post 以防止双重复权。");
+                }
+            }
+
             var (factorMatrix, stepToDateIndex) = AdjustmentProvider.Resolve(
                 adjustConfig,
                 timeseries.Primary.Metadata,
                 resolver: resolver,
                 events: events,
                 timeseries: timeseries,
-                monitor: monitor);
+                monitor: monitor,
+                cacheConfig: cacheConfig);
 
             _factorMatrix = factorMatrix;
             _stepToDateIndex = stepToDateIndex;

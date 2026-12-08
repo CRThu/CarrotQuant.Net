@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -13,71 +12,130 @@ using Parquet.Schema;
 namespace CarrotBacktesting.NET.Data
 {
     /// <summary>
-    /// Parquet 格式的纵向序列市场数据源实现（基于 Parquet.Net 列式读取与 YearCache 列缓存）。
-    /// 继承自 <see cref="TimeseriesSourceBase"/>，仅关注底层列式文件的解压与内存块拷贝。
+    /// Parquet 格式的纵向序列市场数据源实现（流式无常驻文件池）。
+    /// 继承自 <see cref="TimeseriesSourceBase"/>：构造期流式扫描索引后立即释放文件句柄与内存；
+    /// 读取期按时间区间与标的范围精确打开命中的物理文件，内存峰值恒定为单文件单 RowGroup 级别。
     /// </summary>
     public class ParquetTimeseriesSource : TimeseriesSourceBase
     {
-        private readonly Dictionary<string, YearCache> _cachePool = new(StringComparer.OrdinalIgnoreCase);
-        private readonly IReadOnlySet<string> _nullableFields;
+        private readonly List<ParquetFileIndex> _fileIndices = new();
+        private readonly IReadOnlySet<string> _requiredFields;
 
         /// <summary>
-        /// 核心构造函数，接收不可变表元数据与统一调度器。
+        /// 核心构造函数，接收不可变表元数据、统一调度器及非空必填字段清单。
         /// </summary>
-        public ParquetTimeseriesSource(TableMetadata metadata, IStorageResolver resolver, MarketTime? startDate = null, MarketTime? endDate = null, string? timeZone = null, IReadOnlySet<string>? nullableFields = null)
+        public ParquetTimeseriesSource(
+            TableMetadata metadata,
+            IStorageResolver resolver,
+            MarketTime? startDate = null,
+            MarketTime? endDate = null,
+            string? timeZone = null,
+            IReadOnlySet<string>? requiredFields = null)
             : base(metadata, resolver, startDate, endDate, timeZone)
         {
-            var resolverFields = metadata.NullableFields;
-            if (nullableFields == null || nullableFields.Count == 0)
-            {
-                _nullableFields = resolverFields;
-            }
-            else if (resolverFields == null || resolverFields.Count == 0)
-            {
-                _nullableFields = nullableFields;
-            }
-            else
-            {
-                var merged = new HashSet<string>(resolverFields, StringComparer.OrdinalIgnoreCase);
-                foreach (var f in nullableFields) merged.Add(f);
-                _nullableFields = merged;
-            }
+            _requiredFields = DefaultDataColumns.ResolveRequiredFields(
+                requiredFields,
+                DefaultDataColumns.DefaultRequiredTimeseriesFields);
+
             var symbolSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var dateSet = new HashSet<MarketTime>();
 
-            try
+            var parquetFiles = _resolver.ResolvePhysicalFiles(_metadata, null, _startDate, _endDate);
+            foreach (var file in parquetFiles)
             {
-                // 使用直通重载解析出的所有物理文件列表（已支持年份剪枝）
-                var parquetFiles = _resolver.ResolvePhysicalFiles(_metadata, null, _startDate, _endDate);
-                foreach (var file in parquetFiles)
-                {
-                    if (!File.Exists(file)) continue;
+                if (!File.Exists(file)) continue;
 
-                    var cache = new YearCache(file, _sourceTimeZone, _nullableFields, _metadata.TableId);
-                    _cachePool[file] = cache;
-
-                    foreach (var sym in cache.StockRanges.Keys)
-                    {
-                        symbolSet.Add(sym);
-                    }
-                    foreach (var dt in cache.Dates)
-                    {
-                        dateSet.Add(dt);
-                    }
-                }
-            }
-            catch
-            {
-                foreach (var cache in _cachePool.Values)
-                {
-                    cache.Dispose();
-                }
-                _cachePool.Clear();
-                throw;
+                var fileIdx = BuildFileIndex(file, _sourceTimeZone, _requiredFields, _metadata.TableId, symbolSet, dateSet);
+                _fileIndices.Add(fileIdx);
             }
 
             _symbols = symbolSet.OrderBy(s => s).ToList();
             _tradeDates = dateSet.OrderBy(d => d).ToList();
+        }
+
+        /// <inheritdoc />
+        public override void ReadFieldRange<T>(string fieldName, int startRow, int rowCount, Span<T> destinationRowMajor)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            if (startRow < 0 || rowCount < 0 || startRow + rowCount > _tradeDates.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(startRow), "Requested row range is out of TradeDates boundaries.");
+            }
+            int width = _symbols.Count;
+            if (destinationRowMajor.Length != rowCount * width)
+            {
+                throw new ArgumentException($"Destination length ({destinationRowMajor.Length}) must equal rowCount * width ({rowCount * width}).");
+            }
+            if (rowCount == 0 || width == 0) return;
+
+            destinationRowMajor.Fill(MarketDataAligner.GetNaNValue<T>());
+
+            MarketTime minDate = _tradeDates[startRow];
+            MarketTime maxDate = _tradeDates[startRow + rowCount - 1];
+
+            foreach (var fileIdx in _fileIndices)
+            {
+                if (fileIdx.RowCount == 0 || fileIdx.MaxDate < minDate || fileIdx.MinDate > maxDate)
+                {
+                    continue;
+                }
+
+                using var fs = File.OpenRead(fileIdx.FilePath);
+                var reader = ParquetReaderExtensions.OpenParquetReaderSync(fs);
+                try
+                {
+                    var symField = reader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.SymbolCandidates)
+                        ?? throw new InvalidOperationException($"Required symbol column not found in {fileIdx.FilePath}");
+                    var dtField = reader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.TimeCandidates)
+                        ?? throw new InvalidOperationException($"Required datetime column not found in {fileIdx.FilePath}");
+                    var targetField = reader.Schema.GetDataFields()
+                        .FirstOrDefault(f => f.Name.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new ArgumentException($"Field '{fieldName}' not found in the Parquet schema.");
+
+                    for (int g = 0; g < reader.RowGroupCount; g++)
+                    {
+                        using var groupReader = reader.OpenRowGroupReader(g);
+                        int groupRows = (int)groupReader.RowCount;
+                        var symData = (ReadOnlyMemory<char>[])ReadColumnFromGroup(groupReader, symField, _requiredFields);
+                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _sourceTimeZone, _requiredFields);
+                        Array valData = ReadColumnFromGroup(groupReader, targetField, _requiredFields);
+
+                        int lastSymCol = -1;
+                        ReadOnlyMemory<char> lastSymMem = ReadOnlyMemory<char>.Empty;
+
+                        for (int r = 0; r < groupRows; r++)
+                        {
+                            MarketTime dt = dtData[r];
+                            if (dt < minDate || dt > maxDate) continue;
+
+                            int globalRow = GetDateIndex(dt);
+                            if (globalRow < startRow || globalRow >= startRow + rowCount) continue;
+
+                            var symMem = symData[r];
+                            int colIdx;
+                            if (lastSymCol >= 0 && symMem.Span.SequenceEqual(lastSymMem.Span))
+                            {
+                                colIdx = lastSymCol;
+                            }
+                            else
+                            {
+                                colIdx = GetSymbolIndex(symMem.ToString());
+                                lastSymCol = colIdx;
+                                lastSymMem = symMem;
+                            }
+
+                            if (colIdx >= 0)
+                            {
+                                destinationRowMajor[(globalRow - startRow) * width + colIdx] = ConvertArrayValue<T>(valData, r);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    reader.DisposeSync();
+                }
+            }
         }
 
         /// <inheritdoc />
@@ -89,33 +147,70 @@ namespace CarrotBacktesting.NET.Data
             ref MarketTime[] rawDates,
             ref T[] rawValues)
         {
-            var parquetFiles = _resolver.ResolvePhysicalFiles(_metadata, symbol, minDate, maxDate);
             int count = 0;
 
-            foreach (var filePath in parquetFiles)
+            foreach (var fileIdx in _fileIndices)
             {
-                if (!_cachePool.TryGetValue(filePath, out var cache))
+                if (fileIdx.RowCount == 0 || fileIdx.MaxDate < minDate || fileIdx.MinDate > maxDate)
                 {
                     continue;
                 }
 
-                if (!cache.StockRanges.TryGetValue(symbol, out var range))
+                if (!fileIdx.StockRanges.TryGetValue(symbol, out var range))
                 {
                     continue; // 无个股数据或停牌
                 }
 
-                Array colArray = cache.GetColumnData(fieldName);
-                int endRow = range.StartRow + range.RowCount;
+                int rangeStart = range.StartRow;
+                int rangeEnd = range.StartRow + range.RowCount;
 
-                for (int r = range.StartRow; r < endRow; r++)
+                using var fs = File.OpenRead(fileIdx.FilePath);
+                var reader = ParquetReaderExtensions.OpenParquetReaderSync(fs);
+                try
                 {
-                    MarketTime rowDate = cache.Dates[r];
+                    var dtField = reader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.TimeCandidates)
+                        ?? throw new InvalidOperationException($"Required datetime column not found in {fileIdx.FilePath}");
+                    var targetField = reader.Schema.GetDataFields()
+                        .FirstOrDefault(f => f.Name.Equals(fieldName, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new ArgumentException($"Field '{fieldName}' not found in the Parquet schema.");
 
-                    EnsureCapacity(ref rawDates, ref rawValues, count);
+                    int groupBaseRow = 0;
+                    for (int g = 0; g < reader.RowGroupCount; g++)
+                    {
+                        using var groupReader = reader.OpenRowGroupReader(g);
+                        int groupRows = (int)groupReader.RowCount;
+                        int groupEnd = groupBaseRow + groupRows;
 
-                    rawDates[count] = rowDate;
-                    rawValues[count] = ConvertArrayValue<T>(colArray, r);
-                    count++;
+                        if (groupEnd <= rangeStart)
+                        {
+                            groupBaseRow = groupEnd;
+                            continue;
+                        }
+                        if (groupBaseRow >= rangeEnd)
+                        {
+                            break;
+                        }
+
+                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _sourceTimeZone, _requiredFields);
+                        Array valData = ReadColumnFromGroup(groupReader, targetField, _requiredFields);
+
+                        int localStart = Math.Max(0, rangeStart - groupBaseRow);
+                        int localEnd = Math.Min(groupRows, rangeEnd - groupBaseRow);
+
+                        for (int r = localStart; r < localEnd; r++)
+                        {
+                            EnsureCapacity(ref rawDates, ref rawValues, count);
+                            rawDates[count] = dtData[r];
+                            rawValues[count] = ConvertArrayValue<T>(valData, r);
+                            count++;
+                        }
+
+                        groupBaseRow = groupEnd;
+                    }
+                }
+                finally
+                {
+                    reader.DisposeSync();
                 }
             }
 
@@ -126,23 +221,120 @@ namespace CarrotBacktesting.NET.Data
         {
             if (disposing)
             {
-                foreach (var cache in _cachePool.Values)
-                {
-                    cache.Dispose();
-                }
-                _cachePool.Clear();
+                _fileIndices.Clear();
             }
             base.Dispose(disposing);
         }
 
-        #region Parquet Low-Level Helpers
+        #region Streaming Index Builder & Low-Level Helpers
 
-        private static Array ReadColumnFromGroup(ParquetRowGroupReader groupReader, DataField dataField, IReadOnlySet<string>? nullableFields = null)
+        private static ParquetFileIndex BuildFileIndex(
+            string filePath,
+            TimeZoneInfo? sourceTimeZone,
+            IReadOnlySet<string> requiredFields,
+            string? tableId,
+            HashSet<string> globalSymbols,
+            HashSet<MarketTime> globalDates)
+        {
+            var stockRanges = new Dictionary<string, (int StartRow, int RowCount)>(StringComparer.OrdinalIgnoreCase);
+            MarketTime minDate = MarketTime.MaxValue;
+            MarketTime maxDate = MarketTime.MinValue;
+            int totalRows = 0;
+
+            using var fs = File.OpenRead(filePath);
+            var reader = ParquetReaderExtensions.OpenParquetReaderSync(fs);
+            try
+            {
+                var symField = reader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.SymbolCandidates)
+                    ?? throw new InvalidOperationException($"Required symbol column not found in {filePath}");
+                var dtField = reader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.TimeCandidates)
+                    ?? throw new InvalidOperationException($"Required datetime column not found in {filePath}");
+
+                var symPool = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var symLookup = symPool.GetAlternateLookup<ReadOnlySpan<char>>();
+
+                string? currentSym = null;
+                ReadOnlyMemory<char> currentSymMem = ReadOnlyMemory<char>.Empty;
+                int currentBlockStart = 0;
+                int currentRow = 0;
+
+                for (int i = 0; i < reader.RowGroupCount; i++)
+                {
+                    using var groupReader = reader.OpenRowGroupReader(i);
+                    int groupRows = (int)groupReader.RowCount;
+
+                    var symData = ReadColumnFromGroup(groupReader, symField, requiredFields);
+                    if (symData is ReadOnlyMemory<char>[] romArr)
+                    {
+                        for (int r = 0; r < romArr.Length; r++)
+                        {
+                            var m = romArr[r];
+                            if (currentSym != null && m.Span.SequenceEqual(currentSymMem.Span))
+                            {
+                                // 连续相同标的，延续当前块计数
+                            }
+                            else
+                            {
+                                if (currentSym != null)
+                                {
+                                    stockRanges[currentSym] = (currentBlockStart, currentRow - currentBlockStart);
+                                }
+
+                                if (symLookup.Contains(m.Span))
+                                {
+                                    string symName = m.ToString();
+                                    string tableInfo = !string.IsNullOrEmpty(tableId) ? $"'{tableId}' " : "";
+                                    throw new InvalidDataException(
+                                        $"Parquet 时序数据表 {tableInfo}(文件: '{filePath}') 检测到标的 '{symName}' 存在非连续交错存储 (Interleaved)。" +
+                                        $"时序引擎底层二维矩阵 ChunkMatrix2D 契约要求物理数据必须按标的聚集聚簇存储 (Clustered by Symbol)。" +
+                                        $"请在上游 ETL 脚本中补充执行: df.sort_values(['symbol', 'datetime']).to_parquet(...)");
+                                }
+
+                                currentSym = m.ToString();
+                                symLookup.Add(currentSym);
+                                globalSymbols.Add(currentSym);
+                                currentSymMem = m;
+                                currentBlockStart = currentRow;
+                            }
+                            currentRow++;
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidDataException($"Required symbol column '{symField.Name}' in '{filePath}' has unexpected CLR type '{symData.GetType().Name}'.");
+                    }
+
+                    MarketTime[] dtData = groupReader.ReadTimeColumn(dtField, groupRows, sourceTimeZone, requiredFields);
+                    for (int r = 0; r < dtData.Length; r++)
+                    {
+                        MarketTime dt = dtData[r];
+                        globalDates.Add(dt);
+                        if (dt < minDate) minDate = dt;
+                        if (dt > maxDate) maxDate = dt;
+                    }
+                }
+
+                if (currentSym != null && currentRow > currentBlockStart)
+                {
+                    stockRanges[currentSym] = (currentBlockStart, currentRow - currentBlockStart);
+                }
+
+                totalRows = currentRow;
+            }
+            finally
+            {
+                reader.DisposeSync();
+            }
+
+            return new ParquetFileIndex(filePath, totalRows, minDate, maxDate, stockRanges);
+        }
+
+        private static Array ReadColumnFromGroup(ParquetRowGroupReader groupReader, DataField dataField, IReadOnlySet<string>? requiredFields = null)
         {
             int rowCount = (int)groupReader.RowCount;
             Type readType = dataField.ClrType;
             Array buffer = Array.CreateInstance(readType, rowCount);
-            bool isAllowedNull = nullableFields?.Contains(dataField.Name) ?? false;
+            bool isAllowedNull = DefaultDataColumns.IsNullAllowed(dataField.Name, requiredFields);
 
             if (readType == typeof(ReadOnlyMemory<char>))
             {
@@ -176,10 +368,7 @@ namespace CarrotBacktesting.NET.Data
 
                     if (nullCount > 0 && !isAllowedNull)
                     {
-                        string sampleStr = string.Join(", ", badIndices!);
-                        string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                        throw new InvalidDataException(
-                            $"Parquet 列 '{dataField.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{rowCount} 行无效 (占比 {(double)nullCount / rowCount:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
+                        ThrowNullException(dataField.Name, nullCount, rowCount, badIndices!);
                     }
                 }
             }
@@ -207,10 +396,7 @@ namespace CarrotBacktesting.NET.Data
                         List<int>? badIndices = null;
                         for (int i = 0; i < rowCount; i++)
                         {
-                            if (defLevels[i] > 0)
-                            {
-                                dtBuf[i] = packed[valIdx++];
-                            }
+                            if (defLevels[i] > 0) dtBuf[i] = packed[valIdx++];
                             else
                             {
                                 nullCount++;
@@ -219,14 +405,7 @@ namespace CarrotBacktesting.NET.Data
                                 dtBuf[i] = DateTime.MinValue;
                             }
                         }
-
-                        if (nullCount > 0 && !isAllowedNull)
-                        {
-                            string sampleStr = string.Join(", ", badIndices!);
-                            string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                            throw new InvalidDataException(
-                                $"Parquet 列 '{dataField.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{rowCount} 行无效 (占比 {(double)nullCount / rowCount:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
-                        }
+                        if (nullCount > 0 && !isAllowedNull) ThrowNullException(dataField.Name, nullCount, rowCount, badIndices!);
                     }
                 }
                 else if (readType == typeof(DateTimeOffset))
@@ -245,10 +424,7 @@ namespace CarrotBacktesting.NET.Data
                         List<int>? badIndices = null;
                         for (int i = 0; i < rowCount; i++)
                         {
-                            if (defLevels[i] > 0)
-                            {
-                                dtoBuf[i] = packed[valIdx++];
-                            }
+                            if (defLevels[i] > 0) dtoBuf[i] = packed[valIdx++];
                             else
                             {
                                 nullCount++;
@@ -257,14 +433,7 @@ namespace CarrotBacktesting.NET.Data
                                 dtoBuf[i] = DateTimeOffset.MinValue;
                             }
                         }
-
-                        if (nullCount > 0 && !isAllowedNull)
-                        {
-                            string sampleStr = string.Join(", ", badIndices!);
-                            string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                            throw new InvalidDataException(
-                                $"Parquet 列 '{dataField.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{rowCount} 行无效 (占比 {(double)nullCount / rowCount:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
-                        }
+                        if (nullCount > 0 && !isAllowedNull) ThrowNullException(dataField.Name, nullCount, rowCount, badIndices!);
                     }
                 }
                 else
@@ -315,16 +484,18 @@ namespace CarrotBacktesting.NET.Data
 
                 if (nullCount > 0 && !isAllowedNull)
                 {
-                    string sampleStr = string.Join(", ", badIndices!);
-                    string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                    throw new InvalidDataException(
-                        $"Parquet 列 '{field.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{buffer.Length} 行无效 (占比 {(double)nullCount / buffer.Length:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
+                    ThrowNullException(field.Name, nullCount, buffer.Length, badIndices!);
                 }
             }
             finally
             {
                 ArrayPool<T>.Shared.Return(packed);
             }
+        }
+
+        private static void ThrowNullException(string fieldName, int nullCount, int rowCount, List<int> badIndices)
+        {
+            throw DefaultDataColumns.CreateRequiredNullException(fieldName, nullCount, rowCount, badIndices);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -371,149 +542,26 @@ namespace CarrotBacktesting.NET.Data
             return default;
         }
 
-        #endregion
-
-        #region YearCache Nested Class
-
-        private sealed class YearCache : IDisposable
+        private sealed class ParquetFileIndex
         {
             public string FilePath { get; }
-            public MarketTime[] Dates { get; private set; } = Array.Empty<MarketTime>();
-            public Dictionary<string, (int StartRow, int RowCount)> StockRanges { get; } = new(StringComparer.OrdinalIgnoreCase);
+            public int RowCount { get; }
+            public MarketTime MinDate { get; }
+            public MarketTime MaxDate { get; }
+            public Dictionary<string, (int StartRow, int RowCount)> StockRanges { get; }
 
-            private readonly Dictionary<string, Array> _columns = new(StringComparer.OrdinalIgnoreCase);
-            private readonly ParquetReader _parquetReader;
-            private readonly FileStream _fs;
-            private readonly DataField[] _dataFields;
-            private readonly TimeZoneInfo? _sourceTimeZone;
-            private readonly IReadOnlySet<string>? _nullableFields;
-            private readonly string? _tableId;
-
-            public YearCache(string filePath, TimeZoneInfo? sourceTimeZone = null, IReadOnlySet<string>? nullableFields = null, string? tableId = null)
+            public ParquetFileIndex(
+                string filePath,
+                int rowCount,
+                MarketTime minDate,
+                MarketTime maxDate,
+                Dictionary<string, (int StartRow, int RowCount)> stockRanges)
             {
                 FilePath = filePath;
-                _sourceTimeZone = sourceTimeZone;
-                _nullableFields = nullableFields;
-                _tableId = tableId;
-                _fs = File.OpenRead(filePath);
-                try
-                {
-                    _parquetReader = ParquetReaderExtensions.OpenParquetReaderSync(_fs);
-                    _dataFields = _parquetReader.Schema.GetDataFields();
-                    BuildIndex();
-                }
-                catch
-                {
-                    _parquetReader?.DisposeSync();
-                    _fs.Dispose();
-                    throw;
-                }
-            }
-
-            private void BuildIndex()
-            {
-                var symField = _parquetReader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.SymbolCandidates)
-                    ?? throw new InvalidOperationException($"Required symbol column not found in {FilePath}");
-
-                var dtField = _parquetReader.Schema.FindDataFieldIgnoreCase(DefaultDataColumns.TimeCandidates)
-                    ?? throw new InvalidOperationException($"Required datetime column not found in {FilePath}");
-
-                StockRanges.Clear();
-                var dateList = new List<MarketTime>();
-                var symPool = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var symLookup = symPool.GetAlternateLookup<ReadOnlySpan<char>>();
-
-                string? currentSym = null;
-                ReadOnlyMemory<char> currentSymMem = ReadOnlyMemory<char>.Empty;
-                int currentBlockStart = 0;
-                int currentRow = 0;
-
-                for (int i = 0; i < _parquetReader.RowGroupCount; i++)
-                {
-                    using var groupReader = _parquetReader.OpenRowGroupReader(i);
-                    var symData = ReadColumnFromGroup(groupReader, symField, _nullableFields);
-                    if (symData is ReadOnlyMemory<char>[] romArr)
-                    {
-                        for (int r = 0; r < romArr.Length; r++)
-                        {
-                            var m = romArr[r];
-                            if (currentSym != null && m.Span.SequenceEqual(currentSymMem.Span))
-                            {
-                                // 连续相同标的，延续当前块计数
-                            }
-                            else
-                            {
-                                if (currentSym != null)
-                                {
-                                    StockRanges[currentSym] = (currentBlockStart, currentRow - currentBlockStart);
-                                }
-
-                                if (symLookup.Contains(m.Span))
-                                {
-                                    string symName = m.ToString();
-                                    string tableInfo = !string.IsNullOrEmpty(_tableId) ? $"'{_tableId}' " : "";
-                                    throw new InvalidDataException(
-                                        $"Parquet 时序数据表 {tableInfo}(文件: '{FilePath}') 检测到标的 '{symName}' 存在非连续交错存储 (Interleaved)。" +
-                                        $"时序引擎底层二维矩阵 ChunkMatrix2D 契约要求物理数据必须按标的聚集聚簇存储 (Clustered by Symbol)。" +
-                                        $"请在上游 ETL 脚本中补充执行: df.sort_values(['symbol', 'datetime']).to_parquet(...)");
-                                }
-
-                                currentSym = m.ToString();
-                                symLookup.Add(currentSym);
-                                currentSymMem = m;
-                                currentBlockStart = currentRow;
-                            }
-                            currentRow++;
-                        }
-                    }
-
-                    MarketTime[] dtData = groupReader.ReadTimeColumn(dtField, (int)groupReader.RowCount, _sourceTimeZone, _nullableFields);
-                    dateList.AddRange(dtData);
-                }
-
-                if (currentSym != null && currentRow > currentBlockStart)
-                {
-                    StockRanges[currentSym] = (currentBlockStart, currentRow - currentBlockStart);
-                }
-
-                Dates = dateList.ToArray();
-            }
-
-            public Array GetColumnData(string fieldName)
-            {
-                if (_columns.TryGetValue(fieldName, out var cachedArray))
-                {
-                    return cachedArray;
-                }
-
-                var targetField = _dataFields.FirstOrDefault(f => f.Name.Equals(fieldName, StringComparison.OrdinalIgnoreCase));
-                if (targetField == null)
-                {
-                    throw new ArgumentException($"Field '{fieldName}' not found in the Parquet schema.");
-                }
-
-                int totalRows = Dates.Length;
-                Array mergedArray = Array.CreateInstance(targetField.ClrType, totalRows);
-
-                int currentOffset = 0;
-                for (int i = 0; i < _parquetReader.RowGroupCount; i++)
-                {
-                    using var groupReader = _parquetReader.OpenRowGroupReader(i);
-                    Array chunkData = ReadColumnFromGroup(groupReader, targetField, _nullableFields);
-
-                    Array.Copy(chunkData, 0, mergedArray, currentOffset, chunkData.Length);
-                    currentOffset += chunkData.Length;
-                }
-
-                _columns[fieldName] = mergedArray;
-                return mergedArray;
-            }
-
-            public void Dispose()
-            {
-                _columns.Clear();
-                _parquetReader.DisposeSync();
-                _fs.Dispose();
+                RowCount = rowCount;
+                MinDate = minDate;
+                MaxDate = maxDate;
+                StockRanges = stockRanges;
             }
         }
 

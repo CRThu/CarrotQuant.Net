@@ -240,7 +240,7 @@ double GetField(int symbolIndex, string fieldName, int offset = 0, PriceMode mod
 
 ### 2. 除权因子专职管理 (AdjustmentProvider) 与本地 LZ4 缓存
 - **专职独立服务解耦**：系统通过专职的 `AdjustmentProvider` 管理除权因子的完整生命周期，彻底与策略运行期事件流（`Events`）解耦，消灭跨表胶水代码；
-- **默认启用高速缓存 (`Cache = true`)**：除权配置默认开启二进制列存缓存，优先探测本地 LZ4 块压缩缓存（`.cache/{table}/{field}/`）。缓存命中时直接解压为非托管矩阵，原始除权文件 **0 读取、0 解析、0 堆分配**，启动耗时仅需 ~5ms；
+- **复用全局外置缓存 (`Data.Cache`)**：当全局开启外置缓存时，优先探测区间隔离的 LZ4 块压缩缓存（`{Dir}/{table}/{yyyyMMdd}_{yyyyMMdd}/`）。缓存命中时直接解压为非托管矩阵，原始除权文件 **0 读取、0 解析、0 堆分配**，启动耗时仅需 ~5ms；
 - **全量预热二维连续矩阵**：缓存未命中时，`AdjustmentProvider` 专职加载全量历史除权事件推导为非托管二维矩阵 `_factorMatrix` (`ChunkMatrix2D<double>`)，日频 $D \times N$ 单调预存并持久化回写缓存，用完即释放原始数据；高频多周期通过 `stepToDateIndex` 数组在常数时间 $O(1)$ 映射至对应交易日因子行；
 - **周末与节假日除权推进**：支持跨周末或节假日的除权事件自动吸收，采用有序日期迭代器向前推进，杜绝非交易日除权事件遗漏；
 - **全序列交易日历严格校验与缓存扩列防御**：本地 LZ4 缓存重载时比对全量日历序列与代码池列宽（`meta.RowCount == dailyCount && meta.Width == symbolCount`），彻底消除伪命中与越界奔溃；

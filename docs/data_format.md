@@ -42,32 +42,32 @@
 
 ## 二、物理目录布局模式 (Storage Layout)
 
-数据表存放在配置指定的 `root` 根目录下，目录名称与 `table_id` 一致。根据时间跨度与数据量级，系统支持两种目录布局：
+数据表存放在配置指定的 `mounts` 挂载点目录下（目录名或 `metadata.json["table_id"]` 与逻辑 `table_id` 对应，先命中先得）。根据时间跨度与数据量级，系统支持两种目录布局：
 
 ### 模式 1：Hive 分区布局 (`layout: "hive"`)
-通过年份（以及可选月份）拆分子目录，支持引擎在加载时依据回测起止时间执行**分区剪枝 (Partition Pruning)**，跳过非回测时间范围的目录扫描。
+通过年份、月份及可选日期拆分子目录，支持引擎在加载时依据回测起止时间执行**三级分区剪枝 (Partition Pruning)**，跳过非回测时间范围的目录扫描。
 
 ```
 # 方式 A：单级年份分区（推荐：日线行情）
-{root}/{table_id}/
+{mount}/{table_dir}/
 ├── metadata.json (可选)
 ├── year=2024/
 │   └── data.parquet (或 {symbol}.csv)
 └── year=2025/
     └── data.parquet (或 {symbol}.csv)
 
-# 方式 B：年/月二级分区（推荐：分钟线与高频时序）
-{root}/{table_id}/
+# 方式 B：年/月或年/月/日三级分区（推荐：分钟线与高频快照时序）
+{mount}/{table_dir}/
 ├── metadata.json (可选)
 └── year=2025/
-    ├── month=01/
-    │   └── data.parquet (或 {symbol}.csv)
-    └── month=02/
+    └── month=01/
+        ├── day=02/
+        │   └── data.parquet
         └── data.parquet (或 {symbol}.csv)
 ```
 
-- **适用场景**：分钟线、Tick 数据或跨越多年的大体量时序行情。
-- **子目录命名**：遵循 `year=YYYY` 与 `month=MM`（两位数字补零）。
+- **适用场景**：分钟线、快照、Tick 数据或跨越多年的大体量时序行情。
+- **子目录命名**：遵循 `year=YYYY`、`month=MM` 与 `day=DD`（两位数字补零）。
 
 ### 模式 2：Flat 平铺布局 (`layout: "flat"`)
 所有数据文件直接平铺在表根目录下，不分子目录。
@@ -134,6 +134,12 @@
   "format": "parquet",
   "layout": "hive",
   "partition": "none",
+  "timezone": "Asia/Shanghai",
+  "attrs": {
+    "market": "ashare",
+    "freq": "1d",
+    "adj": "raw"
+  },
   "schema": {
     "symbol": "String",
     "datetime": "Datetime",
@@ -143,15 +149,14 @@
     "low": "Float64",
     "close": "Float64",
     "volume": "Float64"
-  },
-  "nullable_fields": ["close", "volume"]
+  }
 }
 ```
 
 > [!IMPORTANT]
-> **零空值强契约（Zero-Tolerance NULL Policy）**：
-> - **默认行为**：系统默认严禁任何数据列包含 NULL 值。如果 Parquet 数据在解包时检测到任何未在 `nullable_fields` 白名单中的字段包含 NULL，系统将立即统计损坏数据总行数、损坏率并打印前 5 个损坏样本行号，抛出强类型 `InvalidDataException` 阻断加载，杜绝坏数据隐蔽穿透。
-> - **显式放行**：只有在 `metadata.json` 的 `nullable_fields` 数组或会话配置（`SessionConfig`）中显式声明的字段，才被允许包含空值，并在加载时安全映射为标准缺失哨兵（浮点转 `NaN`，文本转空字符串 `""`，日期转 `DateTime.MinValue`，整型转 `0`）。
+> **非空必填契约（Required Fields Policy）**：
+> - **默认行为**：核心主键与基础行情列（如时序表 `symbol`/`timestamp`/`open`/`high`/`low`/`close`，事件表 `symbol`/`timestamp`）默认严禁 NULL；未在 `required_fields` 中的常规衍生列遇到 NULL 时安全映射为标准缺失哨兵（浮点转 `NaN`，文本转 `""`，日期转 `MarketTime.MinValue`，整型转 `MinValue`）。
+> - **配置覆写**：在会话配置（`SessionConfig`）的 `required_fields` 中显式声明时直接覆盖默认列表（`[]` 表示全表允许 NULL，`["*"]` 表示全表零容忍 NULL）。一旦必填列存在 NULL，立即统计损坏总数、占比并打印前 5 个样本行号，抛出强类型 `InvalidDataException` 阻断加载。
 
 #### 支持的数据类型映射字典
 
@@ -193,22 +198,24 @@
 
 ## 五、时序二进制分块缓存规范 (.cache)
 
-针对大规模回测中重复解析 CSV/Parquet 的 I/O 瓶颈，系统在数据层引入了基于 4096 行定长对齐的二进制分块缓存机制。
+针对大规模回测中重复解析 CSV/Parquet 的 I/O 瓶颈，系统在数据层引入了按 `ChunkMb`（默认 64 MB）自动换算 `page_size`（2 的整数幂）的外置区间隔离二进制分块缓存机制。
 
 ### 1. 缓存物理目录布局
-缓存文件默认组织在数据存储区或表级目录下的 `.cache` 隐式目录中：
+缓存文件集中写入外置独立 `data.cache.dir`（默认 `".cache"`），绝不污染只读原始挂载点：
 
 ```
-{root}/.cache/{table_id}/
+{cache_dir}/{table_id}/{yyyyMMdd_yyyyMMdd | all}/
+├── symbols.idx                             # 表级标的代码词表（按列索引升序）
+├── time.idx                                # 表级交易时间戳轴（二进制连续 long）
 └── {field_name}/                           # 按字段隔离存储（如 close, open, volume）
-    ├── meta.json                           # 缓存元数据描述契约
-    ├── chunk_0.bin                         # 0 ~ 4095 行二进制密集数据块
-    ├── chunk_1.bin                         # 4096 ~ 8191 行二进制密集数据块
-    └── chunk_2.bin                         # 增量或尾部行数据块
+    ├── meta.json                           # 字段级自描述元数据契约
+    ├── chunk_0.bin                         # 第 0 页二进制密集数据块
+    ├── chunk_1.bin                         # 第 1 页二进制密集数据块
+    └── ...
 ```
 
 ### 2. 元数据描述契约 (`meta.json`)
-记录数据维度、分页规模、压缩编码与标的清单，保证加载时的强类型校验与增量比对：
+记录字段类型、分页规模、压缩编码与维度信息，标的代码与交易时间戳由表级 `symbols.idx` / `time.idx` 统一存储：
 
 ```json
 {
@@ -216,13 +223,12 @@
   "field_name": "close",
   "data_type": "Double",
   "compression": "lz4",
-  "page_size": 4096,
+  "page_size": 1024,
   "width": 5000,
   "row_count": 5200,
-  "start_date": "2021-01-04T00:00:00",
-  "end_date": "2024-12-31T00:00:00",
-  "symbols": ["sh.600000", "sz.000001", "..."],
-  "trade_dates": ["2021-01-04", "..."]
+  "start_date": "2021-01-04T00:00:00Z",
+  "end_date": "2024-12-31T00:00:00Z",
+  "chunk_widths": [5000, 5000]
 }
 ```
 

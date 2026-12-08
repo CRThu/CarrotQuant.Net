@@ -47,7 +47,8 @@ CarrotQuant.NET 采用“时序行情矩阵 (TS)”与“异构事件流 (EV)”
 
 ### 1. 独立共享数据配置 (`configs/shared/data.yaml`)
 ```yaml
-root: "../../data"
+mounts:
+  - "../../data"
 timeseries:
   - table_id: "ashare.kline.1d.raw.baostock"
     fields: ["open", "high", "low", "close", "volume"]
@@ -154,11 +155,11 @@ using CarrotBacktesting.NET.Data;
 SessionConfig config = SessionConfig.Load("configs/strategy_ma.yaml");
 
 // 2. 初始化物理存储调度器
-var resolver = new StorageResolver(config.Data.Root);
+var resolver = config.Data.CreateResolver();
 
 // 3. 构造数据供给器 (ITimeseriesRegistry)
-var seriesSource = new ParquetTimeseriesSource(resolver, "ashare.kline.1d.raw.baostock");
-var timeseriesRegistry = TimeseriesRegistryFactory.Create(seriesSource, config.Data.Root);
+var seriesSource = TimeseriesSourceFactory.Create(resolver, "ashare.kline.1d.raw.baostock");
+var timeseriesRegistry = TimeseriesRegistryFactory.Create(seriesSource, config.Data.Cache.ToCacheOptions());
 
 // 4. 挂载事件流
 var eventRegistry = new EventRegistry();

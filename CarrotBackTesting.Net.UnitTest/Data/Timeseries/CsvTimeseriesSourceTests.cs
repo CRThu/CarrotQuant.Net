@@ -283,8 +283,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 var tsConfig = new CarrotBacktesting.NET.Config.TimeseriesConfig
                 {
                     TableId = tableId,
-                    TimeZone = "America/New_York",
-                    Cache = false
+                    TimeZone = "America/New_York"
                 };
                 var registry = TimeseriesRegistryFactory.Create(new StorageResolver(tempDir), tsConfig);
                 // 纽约时间 09:30:00 EST (UTC-5) 对应 UTC 14:30:00
@@ -316,7 +315,20 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                                    "\"sh.600000\",\"2025-01-06\",\"11.0\",\"12.0\",\"10.5\",\"   \",\"200000\"\n";
                 File.WriteAllText(Path.Combine(tableDir, "sh.600000.csv"), csvContent);
 
-                using var source = TimeseriesSourceFactory.Create(tempDir, tableId);
+                // 1. 默认严格模式下，非必填列 volume 为空允许解析为 NaN；必填列 close 为空则抛出诊断异常
+                using var strictSource = TimeseriesSourceFactory.Create(tempDir, tableId);
+                double[] volStrict = new double[3];
+                strictSource.ReadSymbolSeries("sh.600000", "volume", 0, 3, volStrict);
+                Assert.AreEqual(100000.0, volStrict[0], 1e-4);
+                Assert.IsTrue(double.IsNaN(volStrict[1]), "第 2 行纯空格的 volume 必须解析为 NaN");
+                Assert.AreEqual(200000.0, volStrict[2], 1e-4);
+
+                double[] closeStrict = new double[3];
+                Assert.ThrowsException<InvalidDataException>(() =>
+                    strictSource.ReadSymbolSeries("sh.600000", "close", 0, 3, closeStrict));
+
+                // 2. 显式清空 RequiredFields 后，允许 close 留空并映射为 NaN
+                using var source = TimeseriesSourceFactory.Create(tempDir, tableId, requiredFields: new HashSet<string>());
 
                 Assert.AreEqual(1, source.Symbols.Count);
                 Assert.AreEqual(3, source.TradeDates.Count);
@@ -326,12 +338,6 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 Assert.AreEqual(10.5, closeDest[0], 1e-4);
                 Assert.IsTrue(double.IsNaN(closeDest[1]), "第 2 行连续逗号留空的 close 必须解析为 NaN");
                 Assert.IsTrue(double.IsNaN(closeDest[2]), "第 3 行纯空格的 close 必须解析为 NaN");
-
-                double[] volDest = new double[3];
-                source.ReadSymbolSeries("sh.600000", "volume", 0, 3, volDest);
-                Assert.AreEqual(100000.0, volDest[0], 1e-4);
-                Assert.IsTrue(double.IsNaN(volDest[1]), "第 2 行纯空格的 volume 必须解析为 NaN");
-                Assert.AreEqual(200000.0, volDest[2], 1e-4);
             }
             finally
             {

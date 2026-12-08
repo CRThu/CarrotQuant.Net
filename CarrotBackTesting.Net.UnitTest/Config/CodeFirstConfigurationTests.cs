@@ -45,16 +45,13 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 },
                 Data = new DataConfig
                 {
-                    Root = storageRoot,
+                    Mounts = new List<string> { storageRoot },
+                    Cache = new CacheConfig { Enabled = false },
                     Timeseries = new List<TimeseriesConfig>
                     {
                         new()
                         {
-                            TableId = "ashare.kline.1d.raw.baostock",
-                            Cache = false,
-                            PageSize = 4096,
-                            MaxPages = 4,
-                            Prefetch = false
+                            TableId = "ashare.kline.1d.raw.baostock"
                         }
                     },
                     Events = new List<EventStreamConfig>
@@ -69,7 +66,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             };
 
             // 1. 基于配置中的 Root 构建物理路径寻址器
-            var resolver = new StorageResolver(config.Data.Root);
+            var resolver = config.Data.CreateResolver();
 
             // 2. 利用配置中的起止日期与单表参数装配时序
             using var timeseriesRegistry = (IDisposable)TimeseriesRegistryFactory.Create(
@@ -125,9 +122,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 source,
                 new TimeseriesCacheOptions
                 {
-                    StorageRoot = storageRoot,
-                    PageSize = 4096,
-                    MaxPages = 4,
+                    CacheDir = storageRoot,
+                    MaxChunks = 4,
                     EnableCache = false,
                     Prefetch = false
                 });
@@ -176,7 +172,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
 
             // 直接构建单字段时序矩阵
             using var source = TimeseriesSourceFactory.Create(resolver, "ashare.kline.1d.raw.baostock");
-            using var tsRegistry = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions(resolver.StorageRoot, enableCache: false));
+            using var tsRegistry = TimeseriesRegistryFactory.Create(source, new TimeseriesCacheOptions { EnableCache = false });
             var closeMatrix = tsRegistry.Primary.GetMatrix<double>("close");
             Assert.IsNotNull(closeMatrix);
             Assert.IsTrue(closeMatrix.RowCount > 0);

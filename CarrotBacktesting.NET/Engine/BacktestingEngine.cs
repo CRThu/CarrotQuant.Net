@@ -158,7 +158,8 @@ namespace CarrotBacktesting.NET.Engine
             AdjustmentConfig? adjustConfig = null,
             ITradingRecorder? recorder = null,
             IProgress<EngineProgress>? progress = null,
-            IStorageResolver? resolver = null)
+            IStorageResolver? resolver = null,
+            CacheConfig? cacheConfig = null)
         {
             _timeseries = timeseries ?? throw new ArgumentNullException(nameof(timeseries));
             _timeseriesScheduler = timeseries as ITimeseriesScheduler;
@@ -178,9 +179,9 @@ namespace CarrotBacktesting.NET.Engine
             _adjustConfig = adjustConfig ?? new AdjustmentConfig();
             _recorder = recorder ?? new TradingRecorder();
             _progressReporter = progress ?? (monitor as IProgress<EngineProgress>);
-            _resolver = resolver ?? (!string.IsNullOrWhiteSpace(_adjustConfig.StorageRoot) ? new StorageResolver(_adjustConfig.StorageRoot) : null);
+            _resolver = resolver;
 
-            _marketData = new MarketDataProvider(timeseries, _adjustConfig, _resolver, events, _monitor);
+            _marketData = new MarketDataProvider(timeseries, _adjustConfig, _resolver, events, _monitor, cacheConfig);
             _context = new EngineContext(timeseries, broker, market, events, fields, recorder: _recorder, marketData: _marketData);
             _events = _context.Events;
             _fields = _context.Fields;
@@ -223,13 +224,15 @@ namespace CarrotBacktesting.NET.Engine
             ITimeseriesRegistry activeTimeseries = timeseries!;
             IEventRegistry? activeEvents = events;
             IFieldRegistry? activeFields = fields;
+            IStorageResolver? resolver = null;
 
             if (activeTimeseries == null)
             {
-                var data = DataLayerFactory.Create(sessionConfig.Data, sessionConfig.Engine.StartDate, sessionConfig.Engine.EndDate, isLive: false);
+                var data = DataLayerFactory.CreateWithResolver(sessionConfig.Data, sessionConfig.Engine.StartDate, sessionConfig.Engine.EndDate, isLive: false);
                 activeTimeseries = data.Timeseries;
                 activeEvents ??= data.Events;
                 activeFields ??= data.Fields;
+                resolver = data.Resolver;
             }
 
             var simGateway = new SimulatedExchangeGateway(sessionConfig.Broker, activeFields);
@@ -250,14 +253,9 @@ namespace CarrotBacktesting.NET.Engine
             }
 
             var adjConfig = sessionConfig.Data.Adjust;
-            IStorageResolver? resolver = null;
-            if (!string.IsNullOrWhiteSpace(sessionConfig.Data.Root))
+            if (resolver == null && sessionConfig.Data.Mounts.Count > 0)
             {
-                resolver = new StorageResolver(sessionConfig.Data.Root);
-            }
-            else if (adjConfig != null && !string.IsNullOrWhiteSpace(adjConfig.StorageRoot))
-            {
-                resolver = new StorageResolver(adjConfig.StorageRoot);
+                resolver = sessionConfig.Data.CreateResolver();
             }
 
             return new BacktestingEngine(
@@ -272,7 +270,8 @@ namespace CarrotBacktesting.NET.Engine
                 simExchange: simGateway,
                 adjustConfig: adjConfig,
                 recorder: recorder,
-                resolver: resolver);
+                resolver: resolver,
+                cacheConfig: sessionConfig.Data.Cache);
         }
 
         /// <inheritdoc />

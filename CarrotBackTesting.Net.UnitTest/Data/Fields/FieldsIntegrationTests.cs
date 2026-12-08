@@ -123,7 +123,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 engine:
                   mode: backtest
                 data:
-                  root: "{csvRoot.Replace('\\', '/')}"
+                  mounts:
+                    - "{csvRoot.Replace('\\', '/')}"
                   fields:
                     - name: industry
                       table_id: ashare.industry.eastmoney
@@ -136,7 +137,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             Assert.AreEqual(1, sessionConfig.Data.Fields.Count);
 
             // 2. 根据解析出的配置模型装配 FieldRegistry
-            var resolver = new StorageResolver(sessionConfig.Data.Root);
+            var resolver = new StorageResolver(sessionConfig.Data.Mounts[0]);
             var registry = FieldRegistryFactory.Create(resolver, sessionConfig.Data.Fields);
 
             // 3. 验证数据读取
@@ -166,9 +167,10 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             }
 
             var resolver = new StorageResolver(_tempDir);
+            var requiredFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Concept" };
             var ex = Assert.ThrowsException<InvalidDataException>(() =>
             {
-                FieldSourceFactory.Create(resolver, "field_test_no_allow");
+                FieldSourceFactory.Create(resolver, "field_test_no_allow", requiredFields: requiredFields);
             });
 
             Assert.IsTrue(ex.Message.Contains("Concept") && ex.Message.Contains("共 1/2 行无效") && ex.Message.Contains("[0]"));
@@ -193,8 +195,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             }
 
             var resolver = new StorageResolver(_tempDir);
-            var allowList = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Concept" };
-            var table = FieldSourceFactory.Create(resolver, "field_test_allow_param", nullableFields: allowList);
+            var table = FieldSourceFactory.Create(resolver, "field_test_allow_param");
 
             Assert.IsNotNull(table);
             Assert.AreEqual(2, table.Count);
@@ -259,7 +260,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 engine:
                   mode: backtest
                 data:
-                  root: "{_tempDir.Replace('\\', '/')}"
+                  mounts:
+                    - "{_tempDir.Replace('\\', '/')}"
                   fields:
                     - name: concepts
                       table_id: field_test_yaml
@@ -269,7 +271,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 """);
 
             var sessionConfig = SessionConfig.Load(yamlPath);
-            var resolver = new StorageResolver(sessionConfig.Data.Root);
+            var resolver = new StorageResolver(sessionConfig.Data.Mounts[0]);
             var registry = FieldRegistryFactory.Create(resolver, sessionConfig.Data.Fields);
 
             Assert.IsTrue(registry.HasTable("concepts"));

@@ -21,36 +21,67 @@ public sealed class BacktestSessionBuilder
     private ITimeseriesRegistry? _customTimeseries;
 
     /// <summary>
-    /// 配置回测底层数据源根目录与起止时间区间。
+    /// 配置回测底层数据挂载目录与起止时间区间。
     /// </summary>
-    /// <param name="storageRoot">物理数据根目录。</param>
+    /// <param name="mount">数据挂载目录。</param>
     /// <param name="startTime">回测起始时间（支持 yyyy-MM-dd [HH:mm:ss] 格式）。</param>
     /// <param name="endTime">回测终止时间（支持 yyyy-MM-dd [HH:mm:ss] 格式）。</param>
-    public BacktestSessionBuilder WithData(string storageRoot, string startTime, string endTime)
+    public BacktestSessionBuilder WithData(string mount, string startTime, string endTime)
     {
-        _config.Data.Root = storageRoot;
+        _config.Data.Mounts = new List<string> { mount };
         _config.Engine.StartDate = MarketTime.Parse(startTime);
         _config.Engine.EndDate = MarketTime.Parse(endTime);
         return this;
     }
 
     /// <summary>
-    /// 配置回测底层数据源根目录与起止时间区间。
+    /// 配置回测底层数据挂载目录与起止时间区间。
     /// </summary>
-    public BacktestSessionBuilder WithData(string storageRoot, MarketTime startTime, MarketTime endTime)
+    public BacktestSessionBuilder WithData(string mount, MarketTime startTime, MarketTime endTime)
     {
-        _config.Data.Root = storageRoot;
+        _config.Data.Mounts = new List<string> { mount };
         _config.Engine.StartDate = startTime;
         _config.Engine.EndDate = endTime;
         return this;
     }
 
     /// <summary>
-    /// 配置回测底层数据源根目录。
+    /// 配置回测底层多数据挂载目录与起止时间区间。
     /// </summary>
-    public BacktestSessionBuilder WithStorageRoot(string storageRoot)
+    public BacktestSessionBuilder WithData(IEnumerable<string> mounts, string startTime, string endTime)
     {
-        _config.Data.Root = storageRoot;
+        _config.Data.Mounts = new List<string>(mounts);
+        _config.Engine.StartDate = MarketTime.Parse(startTime);
+        _config.Engine.EndDate = MarketTime.Parse(endTime);
+        return this;
+    }
+
+    /// <summary>
+    /// 配置回测底层多数据挂载目录与起止时间区间。
+    /// </summary>
+    public BacktestSessionBuilder WithData(IEnumerable<string> mounts, MarketTime startTime, MarketTime endTime)
+    {
+        _config.Data.Mounts = new List<string>(mounts);
+        _config.Engine.StartDate = startTime;
+        _config.Engine.EndDate = endTime;
+        return this;
+    }
+
+    /// <summary>
+    /// 配置回测底层数据挂载目录（支持传入一个或多个按优先级排序的挂载目录）。
+    /// </summary>
+    public BacktestSessionBuilder WithMounts(params string[] mounts)
+    {
+        _config.Data.Mounts = new List<string>(mounts);
+        return this;
+    }
+
+    /// <summary>
+    /// 配置回测底层数据挂载目录（按优先级排序的挂载目录集合）。
+    /// </summary>
+    public BacktestSessionBuilder WithMounts(IEnumerable<string> mounts)
+    {
+        _config.Data.Mounts = new List<string>(mounts);
         return this;
     }
 

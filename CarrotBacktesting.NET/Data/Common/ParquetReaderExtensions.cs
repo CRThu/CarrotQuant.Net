@@ -66,22 +66,20 @@ namespace CarrotBacktesting.NET.Data
         }
 
         /// <summary>
-        /// 批量读取 RowGroup 中的指定列并归一化转换为字符串数组。
-        /// <summary>
         /// 批量读取 RowGroup 中的指定列并转换为字符串数组。
         /// 支持 ReadOnlyMemory&lt;char&gt;、数值型、布尔型及时间戳/日期类型。
-        /// 默认严禁 NULL 值；除非字段显式在 nullableFields 集合中声明，否则一旦检测到 NULL 立即抛出详细诊断异常。
+        /// 默认允许可空列安全转为 ""；若字段在 requiredFields（含通配符 "*"）中声明，检测到 NULL 立即抛出详细诊断异常。
         /// </summary>
         public static string[] ReadStringColumn(
             this ParquetRowGroupReader groupReader,
             DataField field,
             int rowCount,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             var arr = new string[rowCount];
             var clrType = field.ClrType;
             bool isNullable = field.IsNullable;
-            bool isAllowedNull = nullableFields?.Contains(field.Name) ?? false;
+            bool isAllowedNull = DefaultDataColumns.IsNullAllowed(field.Name, requiredFields);
 
             int nullCount = 0;
             List<int>? badIndices = null;
@@ -97,10 +95,7 @@ namespace CarrotBacktesting.NET.Data
             {
                 if (nullCount > 0 && !isAllowedNull)
                 {
-                    string sampleStr = string.Join(", ", badIndices!);
-                    string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                    throw new InvalidDataException(
-                        $"Parquet 列 '{field.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{rowCount} 行无效 (占比 {(double)nullCount / rowCount:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
+                    throw DefaultDataColumns.CreateRequiredNullException(field.Name, nullCount, rowCount, badIndices!);
                 }
             }
 
@@ -280,15 +275,15 @@ namespace CarrotBacktesting.NET.Data
         /// <summary>
         /// 批量读取 RowGroup 中的日期/时间列并转换为统一的 MarketTime 数组（保真保留时间精度与 64 位物理刻度）。
         /// 自动适配 DateTime、DateTimeOffset、long（毫秒时间戳）以及文本日期。
-        /// 默认严禁 NULL 值；除非字段显式在 nullableFields 集合中声明，否则一旦检测到 NULL 立即抛出详细诊断异常。
+        /// 若字段在 requiredFields（含通配符 "*"）中声明，检测到 NULL 立即抛出详细诊断异常。
         /// </summary>
         public static MarketTime[] ReadTimeColumn(
             this ParquetRowGroupReader groupReader,
             DataField field,
             int rowCount,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
-            return ReadTimeColumn(groupReader, field, rowCount, sourceTimeZone: null, nullableFields);
+            return ReadTimeColumn(groupReader, field, rowCount, sourceTimeZone: null, requiredFields);
         }
 
         /// <summary>
@@ -300,12 +295,12 @@ namespace CarrotBacktesting.NET.Data
             DataField field,
             int rowCount,
             TimeZoneInfo? sourceTimeZone,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             var times = new MarketTime[rowCount];
             var clrType = field.ClrType;
             bool isNullable = field.IsNullable;
-            bool isAllowedNull = nullableFields?.Contains(field.Name) ?? false;
+            bool isAllowedNull = DefaultDataColumns.IsNullAllowed(field.Name, requiredFields);
 
             int nullCount = 0;
             List<int>? badIndices = null;
@@ -321,10 +316,7 @@ namespace CarrotBacktesting.NET.Data
             {
                 if (nullCount > 0 && !isAllowedNull)
                 {
-                    string sampleStr = string.Join(", ", badIndices!);
-                    string moreSuffix = nullCount > badIndices!.Count ? " ..." : "";
-                    throw new InvalidDataException(
-                        $"Parquet 列 '{field.Name}' 检测到缺失值 (NULL)：共 {nullCount}/{rowCount} 行无效 (占比 {(double)nullCount / rowCount:P2})。损坏样本行号: [{sampleStr}{moreSuffix}]。该字段未显式配置允许空值，严禁缺失。");
+                    throw DefaultDataColumns.CreateRequiredNullException(field.Name, nullCount, rowCount, badIndices!);
                 }
             }
 
@@ -407,7 +399,7 @@ namespace CarrotBacktesting.NET.Data
 
             if (clrType == typeof(ReadOnlyMemory<char>))
             {
-                var strArr = groupReader.ReadStringColumn(field, rowCount, nullableFields);
+                var strArr = groupReader.ReadStringColumn(field, rowCount, requiredFields);
                 for (int i = 0; i < rowCount; i++)
                 {
                     string? s = strArr[i];

@@ -9,12 +9,12 @@ namespace CarrotBacktesting.NET.Abstraction.Data;
 public interface IEventSource
 {
     /// <summary>
-    /// 读取并构建事件表，支持按时间区间进行分区剪枝与配置允许空值字段。
+    /// 读取并构建事件表，支持按时间区间进行分区剪枝与配置非空必填字段清单。
     /// </summary>
     IEventTable LoadTable(
         IStorageResolver resolver, 
         string tableId, 
         MarketTime? startDate = null, 
         MarketTime? endDate = null,
-        IReadOnlySet<string>? nullableFields = null);
+        IReadOnlySet<string>? requiredFields = null);
 }

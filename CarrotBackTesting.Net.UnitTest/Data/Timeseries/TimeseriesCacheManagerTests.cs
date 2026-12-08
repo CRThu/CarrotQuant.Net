@@ -36,7 +36,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             Assert.AreEqual("close", manager.FieldName);
             Assert.AreEqual(typeof(double), manager.DataType);
@@ -65,7 +65,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             // 初始状态：3 行，chunk 0 尚未写满
             Assert.AreEqual(3, manager.TotalRows);
@@ -104,7 +104,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4096, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4096);
 
             manager.EnsureLoaded();
             Assert.AreEqual(4096, manager.TotalRows);
@@ -133,7 +133,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Force }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Force }, pageSize: 4))
             {
                 manager.EnsureLoaded();
                 Assert.AreEqual(4, manager.TotalRows);
@@ -153,7 +153,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4))
             {
                 manager.EnsureLoaded();
                 Assert.AreEqual(4, manager.TotalRows);
@@ -182,7 +182,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4))
             {
                 recoveryManager.EnsureLoaded();
                 Assert.AreEqual(6, recoveryManager.TotalRows);
@@ -210,7 +210,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Force }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Force }, pageSize: 4))
             {
                 manager.EnsureLoaded();
             }
@@ -221,7 +221,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4))
             {
                 manager.EnsureLoaded();
                 Assert.AreEqual(4, manager.TotalRows);
@@ -241,7 +241,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4))
             {
                 recoveryManager.EnsureLoaded();
                 Assert.AreEqual(4, recoveryManager.TotalRows);
@@ -259,7 +259,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             manager.EnsureLoaded();
             // 代码总数为 2，传入长度为 3 的截面
@@ -277,7 +277,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             manager.Dispose();
 
@@ -295,7 +295,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             var rawBuffer = manager.Matrix;
             Assert.IsNotNull(rawBuffer);
@@ -314,7 +314,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy });
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4);
 
             manager.EnsureLoaded();
 
@@ -343,7 +343,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Force }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Force }, pageSize: 4))
             {
                 manager.EnsureLoaded();
             }
@@ -358,7 +358,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 4, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 4))
             {
                 manager2.EnsureLoaded();
                 Assert.AreEqual(4, manager2.TotalRows);
@@ -380,7 +380,6 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 cacheStore,
                 new TimeseriesCacheOptions
                 {
-                    PageSize = 16,
                     RefreshMode = CacheRefreshMode.Force,
                     CommitBatchSize = 3
                 }))
@@ -409,7 +408,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 16, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 16))
             {
                 recoveryManager.EnsureLoaded();
                 Assert.AreEqual(5, recoveryManager.TotalRows);
@@ -444,7 +443,6 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 cacheStore,
                 new TimeseriesCacheOptions
                 {
-                    PageSize = 16,
                     RefreshMode = CacheRefreshMode.Force,
                     CommitBatchSize = 64
                 }))
@@ -462,7 +460,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 mock,
                 mock,
                 cacheStore,
-                new TimeseriesCacheOptions { PageSize = 16, RefreshMode = CacheRefreshMode.Lazy }))
+                new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy }, pageSize: 16))
             {
                 recoveryManager.EnsureLoaded();
                 Assert.AreEqual(3, recoveryManager.TotalRows);
@@ -483,7 +481,6 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 cacheStore,
                 new TimeseriesCacheOptions
                 {
-                    PageSize = 16,
                     RefreshMode = CacheRefreshMode.Force,
                     CommitBatchSize = 64
                 }))
@@ -536,15 +533,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions
-                {
-                    PageSize = pageSize,
-                    RefreshMode = CacheRefreshMode.Lazy,
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy,
                     CommitBatchSize = 64,
-                    MaxPages = maxPages
-                });
+                    MaxChunks = maxPages }, pageSize: pageSize);
 
-            Assert.AreEqual(4, manager.MaxPages);
+            Assert.AreEqual(4, manager.MaxChunks);
             Assert.AreEqual(64, manager.TotalRows);
             Assert.AreEqual(0, manager.BaseRowIndex);
 
@@ -559,7 +552,7 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             manager.StepTo(63);
 
             // 验证常驻块数依然受限
-            Assert.AreEqual(4, manager.MaxPages);
+            Assert.AreEqual(4, manager.MaxChunks);
         }
 
         [TestMethod]
@@ -570,15 +563,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions
-                {
-                    PageSize = 16,
-                    RefreshMode = CacheRefreshMode.Lazy,
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy,
                     CommitBatchSize = 64,
-                    MaxPages = 4,
+                    MaxChunks = 4,
                     Prefetch = false,
-                    IsLive = false
-                });
+                    IsLive = false }, pageSize: 16);
 
             Assert.IsFalse(manager.CanPrefetch);
             Assert.IsFalse(manager.IsLive);
@@ -601,15 +590,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions
-                {
-                    PageSize = 16,
-                    RefreshMode = CacheRefreshMode.Lazy,
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy,
                     CommitBatchSize = 64,
-                    MaxPages = 4,
+                    MaxChunks = 4,
                     Prefetch = true,
-                    IsLive = true
-                });
+                    IsLive = true }, pageSize: 16);
 
             // 实盘模式下即便 prefetch=true，也必须被一票否决
             Assert.IsTrue(manager.IsLive);
@@ -637,15 +622,11 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 "close",
                 mock,
                 mock,
-                options: new TimeseriesCacheOptions
-                {
-                    PageSize = pageSize,
-                    RefreshMode = CacheRefreshMode.Lazy,
+                options: new TimeseriesCacheOptions { RefreshMode = CacheRefreshMode.Lazy,
                     CommitBatchSize = 64,
-                    MaxPages = maxPages,
+                    MaxChunks = maxPages,
                     Prefetch = true,
-                    IsLive = false
-                });
+                    IsLive = false }, pageSize: pageSize);
 
             manager.EnsureLoaded();
             Assert.AreEqual(64, manager.TotalRows);
@@ -688,6 +669,47 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             Assert.AreEqual(6300.0, view[63, 0]);
             Assert.AreEqual(6301.0, view[63, 1]);
             Assert.IsTrue(manager.BaseRowIndex >= 48, $"BaseRowIndex 应推进到 48 以上，实际为: {manager.BaseRowIndex}");
+        }
+
+        [TestMethod]
+        public void TestChunkManager_MaxChunksZero_LoadsAllChunksInMemoryWithoutEviction()
+        {
+            var mock = new MockTimeseriesSource(new[] { "000001.SZ" }, 32);
+            using var manager = new TimeseriesCacheManager<double>(
+                "close",
+                mock,
+                mock,
+                options: new TimeseriesCacheOptions
+                {
+                    RefreshMode = CacheRefreshMode.Lazy,
+                    MaxChunks = 0,
+                    Prefetch = true
+                },
+                pageSize: 4);
+
+            Assert.AreEqual(0, manager.MaxChunks);
+            manager.EnsureLoaded();
+            Assert.AreEqual(32, manager.TotalRows);
+            Assert.AreEqual(0, manager.BaseRowIndex);
+
+            var view = manager.AsReadOnly();
+            Assert.AreEqual(32, view.RowCount);
+            Assert.AreEqual(0.0, view[0, 0]);
+            Assert.AreEqual(3100.0, view[31, 0]);
+        }
+
+        [TestMethod]
+        public void TestChunkManager_NonPowerOfTwoMaxChunks_ThrowsArgumentException()
+        {
+            var mock = new MockTimeseriesSource(new[] { "000001.SZ" }, 32);
+            using var manager = new TimeseriesCacheManager<double>(
+                "close",
+                mock,
+                mock,
+                options: new TimeseriesCacheOptions { MaxChunks = 3 },
+                pageSize: 4);
+
+            Assert.ThrowsException<ArgumentException>(() => manager.EnsureLoaded());
         }
 
         private class MockTimeseriesSource : ITimeseriesSource

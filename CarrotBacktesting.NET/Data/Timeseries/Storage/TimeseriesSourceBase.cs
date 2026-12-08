@@ -24,6 +24,8 @@ namespace CarrotBacktesting.NET.Data
         protected List<MarketTime> _tradeDates = new();
         private bool _disposed;
 
+        protected bool IsDisposed => _disposed;
+
         /// <inheritdoc />
         public IReadOnlyList<string> Symbols => _symbols;
 
@@ -97,6 +99,11 @@ namespace CarrotBacktesting.NET.Data
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
+            if (length < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length), "Requested length cannot be negative.");
+            }
+
             if (startIndex < 0 || startIndex + length > _tradeDates.Count)
             {
                 throw new ArgumentOutOfRangeException(nameof(startIndex), "Requested range is out of global TradeDates boundaries.");
@@ -106,6 +113,8 @@ namespace CarrotBacktesting.NET.Data
             {
                 throw new ArgumentException($"Destination span length ({destination.Length}) must match requested length ({length}).");
             }
+
+            if (length == 0) return;
 
             MarketTime minDate = _tradeDates[startIndex];
             MarketTime maxDate = _tradeDates[startIndex + length - 1];
@@ -166,6 +175,43 @@ namespace CarrotBacktesting.NET.Data
             {
                 ArrayPool<MarketTime>.Shared.Return(rawDates);
                 ArrayPool<T>.Shared.Return(rawValues);
+            }
+        }
+
+        /// <summary>
+        /// 批量读取指定连续逻辑行区间 [startRow, startRow + rowCount) 的全市场行主序数据。
+        /// 默认按标的循环调用 ReadSymbolSeries；列式存储派生类（如 Parquet）可覆写为按物理文件一次流式填充。
+        /// </summary>
+        public virtual void ReadFieldRange<T>(string fieldName, int startRow, int rowCount, Span<T> destinationRowMajor) where T : unmanaged
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (startRow < 0 || rowCount < 0 || startRow + rowCount > _tradeDates.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(startRow), "Requested row range is out of TradeDates boundaries.");
+            }
+            int width = _symbols.Count;
+            if (destinationRowMajor.Length != rowCount * width)
+            {
+                throw new ArgumentException($"Destination length ({destinationRowMajor.Length}) must equal rowCount * width ({rowCount * width}).");
+            }
+            if (rowCount == 0 || width == 0) return;
+
+            T[] colBuf = ArrayPool<T>.Shared.Rent(rowCount);
+            try
+            {
+                var colSpan = colBuf.AsSpan(0, rowCount);
+                for (int c = 0; c < width; c++)
+                {
+                    ReadSymbolSeries(_symbols[c], fieldName, startRow, rowCount, colSpan);
+                    for (int r = 0; r < rowCount; r++)
+                    {
+                        destinationRowMajor[r * width + c] = colSpan[r];
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<T>.Shared.Return(colBuf);
             }
         }
 

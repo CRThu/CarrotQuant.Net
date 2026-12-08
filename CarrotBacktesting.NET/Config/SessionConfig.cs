@@ -94,9 +94,22 @@ namespace CarrotBacktesting.NET.Config
     public class DataConfig
     {
         /// <summary>
-        /// 统一存储数据区物理根目录路径。
+        /// 按优先级排序的数据区挂载目录路径列表（如 offline / living / external）。
         /// </summary>
-        public string Root { get; set; } = "";
+        public List<string> Mounts { get; set; } = new();
+
+        /// <summary>
+        /// 基于当前挂载配置创建单点权威 IStorageResolver 实例。
+        /// </summary>
+        public IStorageResolver CreateResolver()
+        {
+            return new Data.StorageResolver(Mounts);
+        }
+
+        /// <summary>
+        /// 全局缓存配置节点（统一控制缓存开关、外置独立目录、刷新模式、压缩格式与单块目标体积 ChunkMb）。
+        /// </summary>
+        public CacheConfig Cache { get; set; } = new();
 
         /// <summary>
         /// 需要加载的时序行情矩阵列表（稠密数据）。
@@ -131,6 +144,72 @@ namespace CarrotBacktesting.NET.Config
     }
 
     /// <summary>
+    /// 全局统一缓存配置模型（SSOT）。
+    /// 默认将缓存隔离至独立外置目录 ".cache"，保证只读数据挂载区（Mounts）零污染。
+    /// </summary>
+    public class CacheConfig
+    {
+        /// <summary>
+        /// 是否启用二进制对齐分块缓存，默认为 true。
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
+        /// 独立外置缓存根目录，默认 ".cache"。
+        /// </summary>
+        public string Dir { get; set; } = ".cache";
+
+        /// <summary>
+        /// 缓存刷新策略：Lazy / Auto / Force。
+        /// </summary>
+        public CacheRefreshMode Refresh { get; set; } = CacheRefreshMode.Lazy;
+
+        /// <summary>
+        /// 缓存块压缩格式：Lz4（默认）/ None。
+        /// </summary>
+        public CacheCompression Compression { get; set; } = CacheCompression.Lz4;
+
+        /// <summary>
+        /// 单块目标体积（MB），默认 64 MB。
+        /// </summary>
+        public int ChunkMb { get; set; } = 64;
+
+        /// <summary>
+        /// 内存最大常驻分块数（2 的整数幂），默认 4。
+        /// </summary>
+        public int MaxChunks { get; set; } = 4;
+
+        /// <summary>
+        /// 实盘增量行定量落盘批次大小，默认 64 行。
+        /// </summary>
+        public int CommitBatchSize { get; set; } = 64;
+
+        /// <summary>
+        /// 是否启用后台异步预读（Prefetch），默认为 true（实盘 Living 下自动禁用）。
+        /// </summary>
+        public bool Prefetch { get; set; } = true;
+
+        /// <summary>
+        /// 转换为底层 TimeseriesCacheOptions。
+        /// </summary>
+        public TimeseriesCacheOptions ToCacheOptions(bool isLive = false)
+        {
+            return new TimeseriesCacheOptions
+            {
+                CacheDir = Dir,
+                EnableCache = Enabled,
+                RefreshMode = Refresh,
+                Compression = Compression,
+                ChunkMb = ChunkMb,
+                CommitBatchSize = CommitBatchSize,
+                MaxChunks = MaxChunks,
+                Prefetch = Prefetch,
+                IsLive = isLive
+            };
+        }
+    }
+
+    /// <summary>
     /// 单个时序行情表配置。
     /// </summary>
     public class TimeseriesConfig
@@ -158,72 +237,10 @@ namespace CarrotBacktesting.NET.Config
         public string? TimeZone { get; set; }
 
         /// <summary>
-        /// 是否启用二进制对齐缓存，默认为 true。
+        /// 非空必填字段清单（YAML 配置：required_fields）。
+        /// 未配置时采用时序表默认核心列；显式配置时整体覆盖；配为 ["*"] 表示全表严禁 NULL；其余列遇到 NULL 自动转为 NaN。
         /// </summary>
-        public bool Cache { get; set; } = true;
-
-        /// <summary>
-        /// 分页行数大小，默认固定为 4096（必须为 2 的幂，如 1024, 2048, 4096, 8192 等）。
-        /// </summary>
-        public int PageSize { get; set; } = 4096;
-
-        /// <summary>
-        /// 缓存刷新策略: Lazy (默认，首次缺失时构建一次), Auto (自动比对增量补充), Force (强制清空重建)。
-        /// </summary>
-        public CacheRefreshMode Refresh { get; set; } = CacheRefreshMode.Lazy;
-
-        /// <summary>
-        /// 缓存块压缩格式: Lz4 (默认，LZ4 原生块压缩), None (无压缩二进制块)。
-        /// </summary>
-        public CacheCompression Compression { get; set; } = CacheCompression.Lz4;
-
-        /// <summary>
-        /// 内存增量行定量落盘批次大小，默认 64 行。
-        /// 实盘单行追加达到该行数阈值时自动触发批量 Commit 增量落盘；
-        /// 设为 0 或负数则禁用定量落盘，仅在引擎停止或 Dispose 时触发保底 Commit。
-        /// </summary>
-        public int CommitBatchSize { get; set; } = 64;
-
-        /// <summary>
-        /// 最大常驻内存页数，默认为 4（必须为 2 的整数幂，如 2, 4, 8, 16 等）。
-        /// 底层以环形槽位管理内存分页，最老冷数据自动淘汰释放，确保超长高频回测与实盘常驻内存严格守恒。
-        /// 设为 0 或负数则禁用环形淘汰（全量常驻内存）。
-        /// </summary>
-        public int MaxPages { get; set; } = 4;
-
-        /// <summary>
-        /// 是否启用后台异步双缓冲预读（Prefetch），默认为 true。
-        /// 仅在回测模式下生效；在实盘（Living）模式下自动物理禁用。
-        /// </summary>
-        public bool Prefetch { get; set; } = true;
-
-        /// <summary>
-        /// 允许包含空值（NULL）的字段名列表（白名单）。
-        /// 默认全表所有字段严禁为 NULL；若检测到未在白名单中的字段存在 NULL，将立即抛出方案 C 诊断异常。
-        /// 若 metadata.json 中也定义了 nullable_fields，此处将与元数据配置合并生效。
-        /// </summary>
-        public List<string>? NullableFields { get; set; }
-
-        /// <summary>
-        /// 将当前时序表配置转换为底层分块缓存与分页调度选项。
-        /// </summary>
-        /// <param name="storageRoot">物理存储根目录。</param>
-        /// <param name="isLive">是否运行于实盘模式。</param>
-        public TimeseriesCacheOptions ToCacheOptions(string storageRoot, bool isLive = false)
-        {
-            return new TimeseriesCacheOptions
-            {
-                StorageRoot = storageRoot,
-                EnableCache = Cache,
-                PageSize = PageSize,
-                RefreshMode = Refresh,
-                Compression = Compression,
-                CommitBatchSize = CommitBatchSize,
-                MaxPages = MaxPages,
-                Prefetch = Prefetch,
-                IsLive = isLive
-            };
-        }
+        public List<string>? RequiredFields { get; set; }
     }
 
     /// <summary>
@@ -242,11 +259,10 @@ namespace CarrotBacktesting.NET.Config
         public string? TimeZone { get; set; }
 
         /// <summary>
-        /// 允许包含空值（NULL）的字段名列表（白名单）。
-        /// 默认全表所有字段严禁为 NULL；若检测到未在白名单中的字段存在 NULL，将立即抛出方案 C 诊断异常。
-        /// 若 metadata.json 中也定义了 nullable_fields，此处将与元数据配置合并生效。
+        /// 非空必填字段清单（YAML 配置：required_fields）。
+        /// 未配置时采用事件表默认核心列 ["symbol", "datetime", "timestamp"]；其余列遇到 NULL 自动转为 "" / NaN。
         /// </summary>
-        public List<string>? NullableFields { get; set; }
+        public List<string>? RequiredFields { get; set; }
     }
 
     /// <summary>
@@ -260,11 +276,10 @@ namespace CarrotBacktesting.NET.Config
         public List<string>? ValueColumns { get; set; }
 
         /// <summary>
-        /// 允许包含空值（NULL）的字段名列表（白名单）。
-        /// 默认全表所有字段禁止为 NULL；若检测到未在白名单中的字段存在 NULL，将抛出 InvalidDataException 诊断异常。
-        /// 若 metadata.json 中也定义了 nullable_fields，此处将与元数据配置合并生效。
+        /// 非空必填字段清单（YAML 配置：required_fields）。
+        /// 未配置时默认为空（允许普通属性缺失）；显式配置时严格校验对应列。
         /// </summary>
-        public List<string>? NullableFields { get; set; }
+        public List<string>? RequiredFields { get; set; }
     }
 
     /// <summary>
@@ -302,17 +317,5 @@ namespace CarrotBacktesting.NET.Config
         /// 需同步复权的价格类字段白名单，默认 ["open", "high", "low", "close"]。
         /// </summary>
         public List<string> PriceFields { get; set; } = new(DefaultPriceFields);
-
-        /// <summary>
-        /// 是否启用因子矩阵的二进制缓存（基于列式紧凑压缩存储），默认 true。
-        /// 开启后将全量除权因子矩阵直接序列化/反序列化至 .cache/{TableId}/ 目录下，
-        /// 避免重复回测或超长回测时逐日回放解析除权事件。
-        /// </summary>
-        public bool Cache { get; set; } = true;
-
-        /// <summary>
-        /// 缓存根目录路径，若为 null 则自动 fallback 至 SessionConfig.Data.Root 或当前工作目录。
-        /// </summary>
-        public string? StorageRoot { get; set; }
     }
 }

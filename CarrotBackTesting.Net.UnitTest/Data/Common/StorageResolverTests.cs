@@ -394,6 +394,132 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             resolver.ClearCache(null); // 全量清理
         }
 
+        [TestMethod]
+        public void ResolvePhysicalFiles_HiveYearMonthDay_PrunesCorrectly()
+        {
+            string tableId = "snapshot_day_table";
+            string tableDir = Path.Combine(_tempRoot, tableId);
+            Directory.CreateDirectory(tableDir);
+            File.WriteAllText(Path.Combine(tableDir, "metadata.json"), """
+            {
+                "table_id": "snapshot_day_table",
+                "category": "timeseries",
+                "format": "parquet",
+                "layout": "hive",
+                "partition": "day",
+                "schema": { "symbol": "String", "timestamp": "Int64", "close": "Float64" }
+            }
+            """);
+
+            string day05 = Path.Combine(tableDir, "year=2026", "month=12", "day=05");
+            string day06 = Path.Combine(tableDir, "year=2026", "month=12", "day=06");
+            string day07 = Path.Combine(tableDir, "year=2026", "month=12", "day=07");
+            Directory.CreateDirectory(day05);
+            Directory.CreateDirectory(day06);
+            Directory.CreateDirectory(day07);
+            File.WriteAllBytes(Path.Combine(day05, "data.parquet"), Array.Empty<byte>());
+            File.WriteAllBytes(Path.Combine(day06, "data.parquet"), Array.Empty<byte>());
+            File.WriteAllBytes(Path.Combine(day07, "data.parquet"), Array.Empty<byte>());
+
+            var resolver = new StorageResolver(_tempRoot);
+            var all = resolver.ResolvePhysicalFiles(tableId);
+            Assert.AreEqual(3, all.Count);
+
+            var pruned = resolver.ResolvePhysicalFiles(tableId, null, new MarketTime(2026, 12, 6), new MarketTime(2026, 12, 6));
+            Assert.AreEqual(1, pruned.Count);
+            Assert.IsTrue(pruned[0].Contains("day=06"));
+        }
+
+        [TestMethod]
+        public void StorageResolver_MultiMounts_ResolvesByMetadataTableId_WithFirstMatchPriority()
+        {
+            string mountOffline = Path.Combine(_tempRoot, "offline");
+            string mountLiving = Path.Combine(_tempRoot, "living");
+
+            // 物理目录名带 .parquet 后缀，但 metadata.json 中 table_id 不带后缀
+            string offTableDir = Path.Combine(mountOffline, "ashare.kline.1d.raw.parquet");
+            string livTableDir = Path.Combine(mountLiving, "ashare.kline.1d.raw");
+            string livOnlyDir = Path.Combine(mountLiving, "ashare.snapshot");
+
+            Directory.CreateDirectory(offTableDir);
+            Directory.CreateDirectory(livTableDir);
+            Directory.CreateDirectory(livOnlyDir);
+
+            File.WriteAllText(Path.Combine(offTableDir, "metadata.json"), """
+            { "table_id": "ashare.kline.1d.raw", "category": "timeseries", "format": "parquet", "layout": "flat", "schema": { "symbol": "String", "close": "Float64" } }
+            """);
+            File.WriteAllText(Path.Combine(livTableDir, "metadata.json"), """
+            { "table_id": "ashare.kline.1d.raw", "category": "timeseries", "format": "parquet", "layout": "flat", "schema": { "symbol": "String", "close": "Float64" } }
+            """);
+            File.WriteAllText(Path.Combine(livOnlyDir, "metadata.json"), """
+            { "table_id": "ashare.snapshot", "category": "timeseries", "format": "parquet", "layout": "flat", "schema": { "symbol": "String", "price": "Float64" } }
+            """);
+
+            var resolver = new StorageResolver(new[] { mountOffline, mountLiving });
+
+            Assert.AreEqual(2, resolver.Mounts.Count);
+            Assert.IsTrue(resolver.HasTable("ashare.kline.1d.raw"));
+            Assert.IsTrue(resolver.HasTable("ashare.snapshot"));
+
+            // First-match wins: ashare.kline.1d.raw 应命中 mountOffline
+            var metaKline = resolver.GetMetadata("ashare.kline.1d.raw");
+            Assert.AreEqual(Path.GetFullPath(offTableDir), metaKline.TableDir);
+
+            // 仅在 mountLiving 存在的表应跨区命中 mountLiving
+            var metaSnap = resolver.GetMetadata("ashare.snapshot");
+            Assert.AreEqual(Path.GetFullPath(livOnlyDir), metaSnap.TableDir);
+        }
+
+        [TestMethod]
+        public void ClearCache_SpecificTableWithDifferentDirName_StillResolvesAfterClear()
+        {
+            string mountDir = Path.Combine(_tempRoot, "mount_a");
+            string tableDir = Path.Combine(mountDir, "ashare.kline.1d.parquet");
+            Directory.CreateDirectory(tableDir);
+            File.WriteAllText(Path.Combine(tableDir, "metadata.json"), """
+            { "table_id": "ashare.kline.1d", "category": "timeseries", "format": "parquet", "layout": "flat", "schema": { "symbol": "String", "date": "Datetime", "close": "Float64" } }
+            """);
+
+            var resolver = new StorageResolver(new[] { mountDir });
+            Assert.IsTrue(resolver.HasTable("ashare.kline.1d"));
+
+            resolver.ClearCache("ashare.kline.1d");
+
+            Assert.IsTrue(resolver.HasTable("ashare.kline.1d"));
+            var meta = resolver.GetMetadata("ashare.kline.1d");
+            Assert.AreEqual(Path.GetFullPath(tableDir), meta.TableDir);
+            Assert.IsNull(meta.TimeZone);
+            Assert.AreEqual(0, meta.Attrs.Count);
+        }
+
+        [TestMethod]
+        public void Metadata_WithTimeZoneAndAttrs_ShouldPopulateTableMetadata()
+        {
+            string tableId = "ashare.kline.1m.post";
+            CreateTable(tableId,
+                new
+                {
+                    table_id = tableId,
+                    category = "timeseries",
+                    format = "parquet",
+                    layout = "hive",
+                    partition = "none",
+                    timezone = "Asia/Shanghai",
+                    attrs = new { market = "ashare", freq = "1m", adj = "post", bar_seconds = 60 },
+                    schema = new { symbol = "String", timestamp = "Int64", close = "Float64" }
+                },
+                new List<string>());
+
+            var resolver = new StorageResolver(_tempRoot);
+            var meta = resolver.GetMetadata(tableId);
+
+            Assert.AreEqual("Asia/Shanghai", meta.TimeZone);
+            Assert.AreEqual("ashare", meta.Attrs["market"]);
+            Assert.AreEqual("1m", meta.Attrs["freq"]);
+            Assert.AreEqual("post", meta.Attrs["adj"]);
+            Assert.AreEqual("60", meta.Attrs["bar_seconds"]);
+        }
+
         #endregion
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using CarrotBacktesting.NET.Abstraction.Data;
 
 namespace CarrotBacktesting.NET.Data
 {
@@ -82,9 +83,9 @@ namespace CarrotBacktesting.NET.Data
         TimeseriesMetadata? ReadMetadata(string fieldName);
 
         /// <summary>
-        /// 校验现有持久化数据是否与目标请求（类型、标的代码单调递增前缀、分块大小）物理兼容。
+        /// 校验现有持久化数据是否与目标请求（类型、标的代码单调递增前缀、分块大小及可选时间区间）物理兼容。
         /// </summary>
-        bool IsCompatible(string fieldName, IReadOnlyList<string> expectedSymbols, Type expectedType, out TimeseriesMetadata? metadata);
+        bool IsCompatible(string fieldName, IReadOnlyList<string> expectedSymbols, Type expectedType, out TimeseriesMetadata? metadata, IReadOnlyList<MarketTime>? expectedDates = null);
 
         /// <summary>
         /// 将指定字段的分块持久化数据加载为非托管内存矩阵 <see cref="ChunkMatrix2D{T}"/>。
@@ -106,6 +107,11 @@ namespace CarrotBacktesting.NET.Data
         /// 将非托管内存矩阵全量写入分块持久化存储。
         /// </summary>
         void WriteMatrix<T>(string fieldName, ChunkMatrix2D<T> matrix, IReadOnlyList<string> symbols, IReadOnlyList<MarketTime> tradeDates) where T : unmanaged;
+
+        /// <summary>
+        /// 流式逐块从物理数据源提取指定字段并分块压缩持久化（峰值内存仅 1 个分块）。
+        /// </summary>
+        void WriteFromSource<T>(string fieldName, ITimeseriesSource source, IReadOnlyList<string> symbols, IReadOnlyList<MarketTime> tradeDates) where T : unmanaged;
 
         /// <summary>
         /// 单分块原地精准重刷（仅重写指定页索引的 chunk_{pageIndex}.bin，历史分块物理零触碰）。

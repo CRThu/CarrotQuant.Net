@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -20,13 +21,15 @@ namespace CarrotBacktesting.NET.Data
     {
         private const string MetaFileName = "meta.json";
 
+        private static readonly ConcurrentDictionary<string, object> _dirLocks = new(StringComparer.OrdinalIgnoreCase);
+
         private readonly string _storeRoot;
         private readonly string _tableId;
         private readonly string _fieldName;
         private readonly int _pageSize;
         private readonly CacheCompression _compression;
         private readonly TimeseriesIndexStore _indexStore;
-        private readonly object _gate = new();
+        private readonly object _gate;
 
         /// <summary>
         /// 持久化物理根目录路径。
@@ -104,6 +107,7 @@ namespace CarrotBacktesting.NET.Data
             _pageSize = pageSize;
             _compression = compression;
             _indexStore = indexStore;
+            _gate = _dirLocks.GetOrAdd(FieldDir, _ => new object());
         }
 
         /// <summary>
@@ -136,10 +140,13 @@ namespace CarrotBacktesting.NET.Data
         public TimeseriesMetadata? ReadMetadata()
         {
             string metaPath = GetMetaPath();
-            if (!File.Exists(metaPath)) return null;
+            lock (_gate)
+            {
+                if (!File.Exists(metaPath)) return null;
 
-            string json = File.ReadAllText(metaPath);
-            return JsonSerializer.Deserialize<TimeseriesMetadata>(json);
+                string json = File.ReadAllText(metaPath);
+                return JsonSerializer.Deserialize<TimeseriesMetadata>(json);
+            }
         }
 
         /// <summary>
@@ -148,24 +155,36 @@ namespace CarrotBacktesting.NET.Data
         public void SaveMetadata(TimeseriesMetadata meta)
         {
             ArgumentNullException.ThrowIfNull(meta);
-            Directory.CreateDirectory(FieldDir);
             string metaPath = GetMetaPath();
-            string tmpMetaPath = metaPath + ".tmp";
+            string tmpMetaPath = $"{metaPath}.{Guid.NewGuid():N}.tmp";
 
             var options = new JsonSerializerOptions { WriteIndented = true };
             string json = JsonSerializer.Serialize(meta, options);
-            File.WriteAllText(tmpMetaPath, json);
 
-            File.Move(tmpMetaPath, metaPath, overwrite: true);
+            lock (_gate)
+            {
+                Directory.CreateDirectory(FieldDir);
+                try
+                {
+                    File.WriteAllText(tmpMetaPath, json);
+                    File.Move(tmpMetaPath, metaPath, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(tmpMetaPath)) File.Delete(tmpMetaPath); } catch { }
+                    throw;
+                }
+            }
         }
 
         /// <summary>
-        /// 校验磁盘持久化元数据与当前内存加载期望是否兼容（类型、PageSize 与单调递增前缀兼容性）。
+        /// 校验磁盘持久化元数据与当前内存加载期望是否兼容（类型、PageSize、单调递增前缀及时间区间一致性）。
         /// </summary>
         public bool IsCompatible(
             IReadOnlyList<string> expectedSymbols,
             Type expectedType,
-            out TimeseriesMetadata? metadata)
+            out TimeseriesMetadata? metadata,
+            IReadOnlyList<MarketTime>? expectedDates = null)
         {
             metadata = ReadMetadata();
             if (metadata == null) return false;
@@ -180,6 +199,29 @@ namespace CarrotBacktesting.NET.Data
             if (metadata.PageSize != _pageSize)
             {
                 return false;
+            }
+
+            // 3. 时间区间一致性校验（防范外置全局缓存跨区间误命中，同时兼容实盘 AppendRow 增量追加恢复）
+            if (expectedDates != null && expectedDates.Count > 0 && metadata.RowCount > 0)
+            {
+                if (metadata.StartDate != expectedDates[0])
+                {
+                    return false;
+                }
+
+                if (metadata.RowCount == expectedDates.Count)
+                {
+                    if (metadata.EndDate != expectedDates[^1]) return false;
+                }
+                else if (metadata.RowCount > expectedDates.Count)
+                {
+                    var storedDates = _indexStore.ReadTradeDates();
+                    if (storedDates.Count < expectedDates.Count) return false;
+                    for (int i = 0; i < expectedDates.Count; i++)
+                    {
+                        if (storedDates[i] != expectedDates[i]) return false;
+                    }
+                }
             }
 
             // 3. 股票代码集合单调递增前缀兼容性校验（Scheme B 核心契约）
@@ -347,20 +389,106 @@ namespace CarrotBacktesting.NET.Data
                 }
 
                 // 清理多余旧孤儿分块文件（当重写为较少分块时）
-                int orphanPageIdx = neededPages;
-                while (true)
-                {
-                    string orphanChunkPath = GetChunkPath(orphanPageIdx);
-                    if (!File.Exists(orphanChunkPath)) break;
-                    File.Delete(orphanChunkPath);
-                    orphanPageIdx++;
-                }
+                CleanupOrphanChunks(neededPages);
 
                 // 2. 写入表级统一双标尺索引: symbols.idx 与 time.idx
+
                 _indexStore.WriteSymbols(symbols);
                 _indexStore.WriteTradeDates(tradeDates);
 
                 // 3. 构建并原子写入自描述元数据契约 (meta.json)
+                var chunkWidths = new List<int>(neededPages);
+                for (int i = 0; i < neededPages; i++) chunkWidths.Add(width);
+
+                var meta = new TimeseriesMetadata
+                {
+                    TableId = _tableId,
+                    FieldName = _fieldName,
+                    DataType = typeof(T).Name,
+                    Compression = _compression.ToString().ToLowerInvariant(),
+                    PageSize = _pageSize,
+                    Width = width,
+                    RowCount = totalRows,
+                    StartDate = tradeDates.Count > 0 ? tradeDates[0] : null,
+                    EndDate = tradeDates.Count > 0 ? tradeDates[^1] : null,
+                    ChunkWidths = chunkWidths
+                };
+
+                SaveMetadata(meta);
+            }
+        }
+
+        /// <summary>
+        /// 流式逐页从数据源提取指定字段并直接写入 LZ4 持久化分块（消除全量矩阵内存分配）。
+        /// </summary>
+        public void WriteFromSource<T>(
+            ITimeseriesSource source,
+            IReadOnlyList<string> symbols,
+            IReadOnlyList<MarketTime> tradeDates) where T : unmanaged
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(symbols);
+            ArgumentNullException.ThrowIfNull(tradeDates);
+
+            lock (_gate)
+            {
+                Directory.CreateDirectory(FieldDir);
+
+                int totalRows = tradeDates.Count;
+                int width = symbols.Count;
+                int neededPages = totalRows > 0 ? (int)(((long)totalRows + _pageSize - 1) / _pageSize) : 0;
+                bool useLz4 = _compression == CacheCompression.Lz4;
+
+                var baseSource = source as TimeseriesSourceBase;
+
+                for (int pageIdx = 0; pageIdx < neededPages; pageIdx++)
+                {
+                    int startRow = pageIdx * _pageSize;
+                    int rowsInChunk = Math.Min(_pageSize, totalRows - startRow);
+                    int bufferLen = rowsInChunk * width;
+
+                    T[] rented = ArrayPool<T>.Shared.Rent(bufferLen);
+                    try
+                    {
+                        Span<T> chunkSpan = rented.AsSpan(0, bufferLen);
+                        if (baseSource != null)
+                        {
+                            baseSource.ReadFieldRange(_fieldName, startRow, rowsInChunk, chunkSpan);
+                        }
+                        else
+                        {
+                            T[] colBuf = ArrayPool<T>.Shared.Rent(rowsInChunk);
+                            try
+                            {
+                                var colSpan = colBuf.AsSpan(0, rowsInChunk);
+                                for (int c = 0; c < width; c++)
+                                {
+                                    source.ReadSymbolSeries(symbols[c], _fieldName, startRow, rowsInChunk, colSpan);
+                                    for (int r = 0; r < rowsInChunk; r++)
+                                    {
+                                        chunkSpan[r * width + c] = colSpan[r];
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                ArrayPool<T>.Shared.Return(colBuf);
+                            }
+                        }
+
+                        WriteChunkFile(GetChunkPath(pageIdx), MemoryMarshal.AsBytes(chunkSpan), useLz4);
+                    }
+                    finally
+                    {
+                        ArrayPool<T>.Shared.Return(rented);
+                    }
+                }
+
+                CleanupOrphanChunks(neededPages);
+
+                _indexStore.WriteSymbols(symbols);
+                _indexStore.WriteTradeDates(tradeDates);
+
                 var chunkWidths = new List<int>(neededPages);
                 for (int i = 0; i < neededPages; i++) chunkWidths.Add(width);
 
@@ -609,31 +737,39 @@ namespace CarrotBacktesting.NET.Data
 
         private static void WriteChunkFile(string chunkPath, ReadOnlySpan<byte> rawBytes, bool useLz4)
         {
-            string tmpPath = chunkPath + ".tmp";
-            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+            string tmpPath = $"{chunkPath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                if (useLz4)
+                using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                 {
-                    int maxOutput = LZ4Codec.MaximumOutputSize(rawBytes.Length);
-                    byte[] rented = ArrayPool<byte>.Shared.Rent(maxOutput + 4);
-                    try
+                    if (useLz4)
                     {
-                        int encodedLen = LZ4Codec.Encode(rawBytes, rented.AsSpan(4), LZ4Level.L00_FAST);
-                        BinaryPrimitives.WriteInt32LittleEndian(rented.AsSpan(0, 4), rawBytes.Length);
-                        fs.Write(rented.AsSpan(0, encodedLen + 4));
+                        int maxOutput = LZ4Codec.MaximumOutputSize(rawBytes.Length);
+                        byte[] rented = ArrayPool<byte>.Shared.Rent(maxOutput + 4);
+                        try
+                        {
+                            int encodedLen = LZ4Codec.Encode(rawBytes, rented.AsSpan(4), LZ4Level.L00_FAST);
+                            BinaryPrimitives.WriteInt32LittleEndian(rented.AsSpan(0, 4), rawBytes.Length);
+                            fs.Write(rented.AsSpan(0, encodedLen + 4));
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(rented);
+                        }
                     }
-                    finally
+                    else
                     {
-                        ArrayPool<byte>.Shared.Return(rented);
+                        fs.Write(rawBytes);
                     }
                 }
-                else
-                {
-                    fs.Write(rawBytes);
-                }
-            }
 
-            File.Move(tmpPath, chunkPath, overwrite: true);
+                File.Move(tmpPath, chunkPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
+            }
         }
 
         private static void ReadChunkFile(string chunkPath, Span<byte> targetBytes, bool useLz4)
@@ -683,6 +819,18 @@ namespace CarrotBacktesting.NET.Data
 
                 using var fs = new FileStream(chunkPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
                 fs.ReadExactly(targetBytes);
+            }
+        }
+
+        private void CleanupOrphanChunks(int neededPages)
+        {
+            int orphanPageIdx = neededPages;
+            while (true)
+            {
+                string orphanChunkPath = GetChunkPath(orphanPageIdx);
+                if (!File.Exists(orphanChunkPath)) break;
+                File.Delete(orphanChunkPath);
+                orphanPageIdx++;
             }
         }
 

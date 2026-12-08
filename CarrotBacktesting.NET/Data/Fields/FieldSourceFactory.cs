@@ -21,7 +21,7 @@ namespace CarrotBacktesting.NET.Data
             TableMetadata metadata,
             IStorageResolver resolver,
             string? keyColumn = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(metadata);
             ArgumentNullException.ThrowIfNull(resolver);
@@ -30,22 +30,9 @@ namespace CarrotBacktesting.NET.Data
             var fieldNames = metadata.FieldNames;
             string effectiveKeyCol = ResolveKeyColumn(fieldNames, keyColumn);
 
-            var resolverFields = metadata.NullableFields;
-            IReadOnlySet<string> effectiveNullableFields;
-            if (nullableFields == null || nullableFields.Count == 0)
-            {
-                effectiveNullableFields = resolverFields;
-            }
-            else if (resolverFields == null || resolverFields.Count == 0)
-            {
-                effectiveNullableFields = nullableFields;
-            }
-            else
-            {
-                var merged = new HashSet<string>(resolverFields, StringComparer.OrdinalIgnoreCase);
-                foreach (var f in nullableFields) merged.Add(f);
-                effectiveNullableFields = merged;
-            }
+            IReadOnlySet<string> effectiveRequiredFields = DefaultDataColumns.ResolveRequiredFields(
+                requiredFields,
+                DefaultDataColumns.DefaultRequiredFieldTableFields);
 
             var data = new Dictionary<string, List<DataRow>>(StringComparer.OrdinalIgnoreCase);
             var ordinals = fieldNames.Select((f, idx) => (f, idx))
@@ -53,11 +40,11 @@ namespace CarrotBacktesting.NET.Data
 
             if (metadata.Format == StorageFormat.Csv)
             {
-                LoadCsv(files, effectiveKeyCol, fieldNames, ordinals, data);
+                LoadCsv(files, effectiveKeyCol, fieldNames, ordinals, data, effectiveRequiredFields);
             }
             else if (metadata.Format == StorageFormat.Parquet)
             {
-                LoadParquet(files, effectiveKeyCol, fieldNames, ordinals, data, effectiveNullableFields);
+                LoadParquet(files, effectiveKeyCol, fieldNames, ordinals, data, effectiveRequiredFields);
             }
             else
             {
@@ -74,25 +61,37 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             string tableId,
             string? keyColumn = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
 
             var metadata = resolver.GetMetadata(tableId);
-            return Create(metadata, resolver, keyColumn, nullableFields);
+            return Create(metadata, resolver, keyColumn, requiredFields);
         }
 
         /// <summary>
-        /// 基于存储根目录快速构建静态维表。
+        /// 基于单个数据挂载目录快速构建静态维表。
         /// </summary>
         public static IFieldTable Create(
-            string storageRoot,
+            string mount,
             string tableId,
             string? keyColumn = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
-            return Create(new StorageResolver(storageRoot), tableId, keyColumn, nullableFields);
+            return Create(new StorageResolver(mount), tableId, keyColumn, requiredFields);
+        }
+
+        /// <summary>
+        /// 基于多数据挂载目录快速构建静态维表。
+        /// </summary>
+        public static IFieldTable Create(
+            IEnumerable<string> mounts,
+            string tableId,
+            string? keyColumn = null,
+            IReadOnlySet<string>? requiredFields = null)
+        {
+            return Create(new StorageResolver(mounts), tableId, keyColumn, requiredFields);
         }
 
         private static string ResolveKeyColumn(IReadOnlyList<string> fields, string? specified)
@@ -113,8 +112,13 @@ namespace CarrotBacktesting.NET.Data
             string keyCol,
             IReadOnlyList<string> fieldNames,
             Dictionary<string, int> ordinals,
-            Dictionary<string, List<DataRow>> data)
+            Dictionary<string, List<DataRow>> data,
+            IReadOnlySet<string> requiredFields)
         {
+            var allowNullFlags = fieldNames
+                .Select(f => DefaultDataColumns.IsNullAllowed(f, requiredFields))
+                .ToArray();
+
             foreach (var filePath in files)
             {
                 if (!File.Exists(filePath)) continue;
@@ -129,17 +133,34 @@ namespace CarrotBacktesting.NET.Data
 
                 var colIndices = fieldNames.Select(f => colMap.TryGetValue(f, out int idx) ? idx : -1).ToArray();
 
+                bool keyRequired = !DefaultDataColumns.IsNullAllowed(keyCol, requiredFields);
+                int rowIdx = 0;
                 while (reader.Read())
                 {
-                    string key = !reader.IsDBNull(keyIdx) ? reader.GetString(keyIdx) : "";
-                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    bool keyIsNull = reader.IsDBNull(keyIdx) || reader.GetFieldSpan(keyIdx).IsWhiteSpace();
+                    if (keyIsNull)
+                    {
+                        if (keyRequired)
+                        {
+                            throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, keyCol, rowIdx);
+                        }
+                        rowIdx++;
+                        continue;
+                    }
+                    string key = reader.GetString(keyIdx);
 
                     var values = new string[fieldNames.Count];
                     for (int i = 0; i < fieldNames.Count; i++)
                     {
                         int cIdx = colIndices[i];
-                        values[i] = cIdx >= 0 && !reader.IsDBNull(cIdx) ? reader.GetString(cIdx) : "";
+                        bool isNull = cIdx < 0 || reader.IsDBNull(cIdx) || reader.GetFieldSpan(cIdx).IsWhiteSpace();
+                        if (isNull && !allowNullFlags[i] && cIdx >= 0)
+                        {
+                            throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, fieldNames[i], rowIdx);
+                        }
+                        values[i] = !isNull ? reader.GetString(cIdx) : "";
                     }
+                    rowIdx++;
 
                     var row = new DataRow(key, values, ordinals);
 
@@ -159,7 +180,7 @@ namespace CarrotBacktesting.NET.Data
             IReadOnlyList<string> fieldNames,
             Dictionary<string, int> ordinals,
             Dictionary<string, List<DataRow>> data,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             foreach (var filePath in files)
             {
@@ -185,13 +206,13 @@ namespace CarrotBacktesting.NET.Data
                     {
                         using var groupReader = reader.OpenRowGroupReader(g);
                         int rowCount = (int)groupReader.RowCount;
-                        string[] keys = groupReader.ReadStringColumn(keyField, rowCount, nullableFields);
+                        string[] keys = groupReader.ReadStringColumn(keyField, rowCount, requiredFields);
 
                         string?[]?[] valueArrays = new string?[fieldNames.Count][];
                         for (int v = 0; v < fieldNames.Count; v++)
                         {
                             var vf = valueFields[v];
-                            valueArrays[v] = vf != null ? groupReader.ReadStringColumn(vf, rowCount, nullableFields) : null;
+                            valueArrays[v] = vf != null ? groupReader.ReadStringColumn(vf, rowCount, requiredFields) : null;
                         }
 
                         for (int r = 0; r < rowCount; r++)

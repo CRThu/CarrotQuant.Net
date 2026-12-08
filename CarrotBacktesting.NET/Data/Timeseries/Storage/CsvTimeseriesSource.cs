@@ -13,12 +13,23 @@ namespace CarrotBacktesting.NET.Data
     /// </summary>
     public class CsvTimeseriesSource : TimeseriesSourceBase
     {
+        private readonly IReadOnlySet<string> _requiredFields;
+
         /// <summary>
         /// 核心构造函数，接收不可变表元数据与统一调度器。
         /// </summary>
-        public CsvTimeseriesSource(TableMetadata metadata, IStorageResolver resolver, MarketTime? startDate = null, MarketTime? endDate = null, string? timeZone = null)
+        public CsvTimeseriesSource(
+            TableMetadata metadata,
+            IStorageResolver resolver,
+            MarketTime? startDate = null,
+            MarketTime? endDate = null,
+            string? timeZone = null,
+            IReadOnlySet<string>? requiredFields = null)
             : base(metadata, resolver, startDate, endDate, timeZone)
         {
+            _requiredFields = DefaultDataColumns.ResolveRequiredFields(
+                requiredFields,
+                DefaultDataColumns.DefaultRequiredTimeseriesFields);
             if (_metadata.Partition != PartitionMode.Symbol)
             {
                 throw new NotSupportedException(
@@ -46,13 +57,20 @@ namespace CarrotBacktesting.NET.Data
                     throw new InvalidOperationException($"Required datetime column not found in {file}");
                 }
 
+                bool dateRequired = !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, _requiredFields);
+                int rowIdx = 0;
                 while (reader.Read())
                 {
+                    if (dateRequired && (reader.IsDBNull(dateColIdx) || reader.GetFieldSpan(dateColIdx).IsWhiteSpace()))
+                    {
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(file, DefaultDataColumns.DateTime, rowIdx);
+                    }
                     MarketTime dt = reader.ParseTime(dateColIdx, _sourceTimeZone);
                     if (dt != MarketTime.MinValue)
                     {
                         dateSet.Add(dt);
                     }
+                    rowIdx++;
                 }
             }
 
@@ -84,10 +102,17 @@ namespace CarrotBacktesting.NET.Data
                 int fieldColIdx = reader.FindColumn(fieldName);
                 if (fieldColIdx == -1) continue;
 
+                bool allowNull = DefaultDataColumns.IsNullAllowed(fieldName, _requiredFields);
+
                 while (reader.Read())
                 {
                     MarketTime rowDate = reader.ParseTime(dateColIdx, _sourceTimeZone);
                     if (rowDate == MarketTime.MinValue) continue;
+
+                    if (!allowNull && (reader.IsDBNull(fieldColIdx) || reader.GetFieldSpan(fieldColIdx).IsWhiteSpace()))
+                    {
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, fieldName, count);
+                    }
 
                     EnsureCapacity(ref rawDates, ref rawValues, count);
 

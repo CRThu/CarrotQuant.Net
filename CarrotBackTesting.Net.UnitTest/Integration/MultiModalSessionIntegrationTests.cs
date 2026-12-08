@@ -125,14 +125,13 @@ public class MultiModalSessionIntegrationTests
         // 1. 数据层装配
         var dataConfig = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
                 new()
                 {
                     TableId = "ashare.kline.1d.raw.baostock",
-                    Fields = new List<string> { "open", "high", "low", "close", "volume" },
-                    Cache = false
+                    Fields = new List<string> { "open", "high", "low", "close", "volume" }
                 }
             },
             Events = new List<EventStreamConfig>
@@ -242,14 +241,14 @@ public class MultiModalSessionIntegrationTests
             },
             Data = new DataConfig
             {
-                Root = _parquetRoot,
+                Mounts = new List<string> { _parquetRoot },
+                Cache = new CacheConfig { Enabled = false },
                 Timeseries = new List<TimeseriesConfig>
                 {
                     new()
                     {
                         TableId = "ashare.kline.1d.raw.baostock",
-                        Fields = new List<string> { "open", "high", "low", "close", "volume" },
-                        Cache = false
+                        Fields = new List<string> { "open", "high", "low", "close", "volume" }
                     }
                 }
             },
@@ -294,16 +293,18 @@ public class MultiModalSessionIntegrationTests
             },
             Data = new DataConfig
             {
-                Root = _parquetRoot,
+                Mounts = new List<string> { _parquetRoot },
+                Cache = new CacheConfig
+                {
+                    Enabled = true,
+                    Compression = CacheCompression.Lz4
+                },
                 Timeseries = new List<TimeseriesConfig>
                 {
                     new()
                     {
                         TableId = "ashare.kline.1d.raw.baostock",
-                        Fields = new List<string> { "open", "high", "low", "close", "volume" },
-                        Cache = true, // 开启分块本地缓存与预读
-                        PageSize = 4096,
-                        Compression = CacheCompression.Lz4
+                        Fields = new List<string> { "open", "high", "low", "close", "volume" }
                     }
                 }
             },
@@ -336,11 +337,11 @@ public class MultiModalSessionIntegrationTests
             .WithStrategy(strategy)
             .Configure(cfg =>
             {
+                cfg.Data.Cache.Enabled = false;
                 cfg.Data.Timeseries.Add(new TimeseriesConfig
                 {
                     TableId = "ashare.kline.1d.raw.baostock",
-                    Fields = new List<string> { "open", "high", "low", "close", "volume" },
-                    Cache = false
+                    Fields = new List<string> { "open", "high", "low", "close", "volume" }
                 });
                 cfg.Analysis ??= new AnalysisConfig();
                 cfg.Analysis.Exporters.Add(new ExporterNodeConfig

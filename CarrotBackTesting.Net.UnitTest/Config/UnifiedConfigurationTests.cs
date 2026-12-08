@@ -46,7 +46,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 },
                 Data = new DataConfig
                 {
-                    Root = "./my_data",
+                    Mounts = new List<string> { "./my_data" },
                     Timeseries = new List<TimeseriesConfig>
                     {
                         new() { TableId = "ashare.kline.1d.raw.baostock" }
@@ -64,7 +64,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             var loadedFromYaml = SessionConfig.FromYaml(yaml, _tempDir);
             Assert.AreEqual("backtest", loadedFromYaml.Engine.Mode);
             Assert.AreEqual(888888.0, loadedFromYaml.Broker.InitialCash);
-            Assert.AreEqual(Path.GetFullPath(Path.Combine(_tempDir, "./my_data")), loadedFromYaml.Data.Root);
+            Assert.AreEqual(Path.GetFullPath(Path.Combine(_tempDir, "./my_data")), loadedFromYaml.Data.Mounts[0]);
 
             // 4. 实例方法 Save 落盘与静态门面 Load 加载
             string filePath = Path.Combine(_tempDir, "roundtrip.yaml");
@@ -138,7 +138,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                   fee_rate: 0.0003
 
                 data:
-                  root: "./data"
+                  mounts:
+                    - "./data"
                   timeseries:
                     - table_id: "ashare.kline.1d.raw.baostock"
 
@@ -189,7 +190,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
                 broker:
                   initial_cash: 1000000.0
                 data:
-                  root: "./data"
+                  mounts:
+                    - "./data"
                 pipeline: "strategies/alpha.yaml"
                 """;
 
@@ -212,7 +214,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
         {
             var data = new DataConfig
             {
-                Root = "./shared_store",
+                Mounts = new List<string> { "./shared_store" },
                 Timeseries = new List<TimeseriesConfig>
                 {
                     new() { TableId = "crypto.kline.1m.binance" }
@@ -231,7 +233,7 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             data.Save(savePath);
             Assert.IsTrue(File.Exists(savePath));
             string content = File.ReadAllText(savePath);
-            StringAssert.Contains(content, "root: ./shared_store");
+            StringAssert.Contains(content, "- ./shared_store");
         }
 
         [TestMethod]

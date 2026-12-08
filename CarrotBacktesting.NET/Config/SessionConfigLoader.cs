@@ -85,7 +85,7 @@ namespace CarrotBacktesting.NET.Config
                     // ignored
                 }
 
-                if (externalData == null || string.IsNullOrWhiteSpace(externalData.Root))
+                if (externalData == null || externalData.Mounts.Count == 0)
                 {
                     try
                     {
@@ -104,13 +104,7 @@ namespace CarrotBacktesting.NET.Config
                 if (externalData != null)
                 {
                     config.Data = externalData;
-                    // 规范化 root 路径：若是相对路径则以外部 data.yaml 所在目录为基准合并
-                    if (!string.IsNullOrWhiteSpace(config.Data.Root))
-                    {
-                        config.Data.Root = Path.IsPathRooted(config.Data.Root)
-                            ? Path.GetFullPath(config.Data.Root)
-                            : Path.GetFullPath(Path.Combine(dataConfigDir, config.Data.Root));
-                    }
+                    NormalizeDataPaths(config.Data, dataConfigDir);
                 }
             }
             else if (rawConfig.Data != null)
@@ -118,13 +112,7 @@ namespace CarrotBacktesting.NET.Config
                 // 内嵌 data 配置
                 string intermediateYaml = YamlSerializer.Serialize(rawConfig.Data);
                 config.Data = YamlSerializer.Deserialize<DataConfig>(intermediateYaml) ?? new DataConfig();
-
-                if (!string.IsNullOrWhiteSpace(config.Data.Root))
-                {
-                    config.Data.Root = Path.IsPathRooted(config.Data.Root)
-                        ? Path.GetFullPath(config.Data.Root)
-                        : Path.GetFullPath(Path.Combine(effectiveBaseDir, config.Data.Root));
-                }
+                NormalizeDataPaths(config.Data, effectiveBaseDir);
             }
 
             // 2. 处理 pipeline 节点多态（外链文件路径 vs 内嵌对象）
@@ -170,6 +158,32 @@ namespace CarrotBacktesting.NET.Config
             }
 
             return config;
+        }
+
+        private static void NormalizeDataPaths(DataConfig data, string baseDir)
+        {
+            if (data.Mounts != null && data.Mounts.Count > 0)
+            {
+                for (int i = 0; i < data.Mounts.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(data.Mounts[i]))
+                    {
+                        data.Mounts[i] = ResolveRelativePath(data.Mounts[i], baseDir);
+                    }
+                }
+            }
+
+            if (data.Cache != null && !string.IsNullOrWhiteSpace(data.Cache.Dir))
+            {
+                data.Cache.Dir = ResolveRelativePath(data.Cache.Dir, baseDir);
+            }
+        }
+
+        private static string ResolveRelativePath(string path, string baseDir)
+        {
+            return Path.IsPathRooted(path)
+                ? Path.GetFullPath(path)
+                : Path.GetFullPath(Path.Combine(baseDir, path));
         }
 
         private class RawSessionConfig

@@ -23,15 +23,14 @@ namespace CarrotBacktesting.NET.Data
         /// <param name="preFormat">可选显式预定义存储格式</param>
         /// <param name="prePartition">可选显式预定义分区模式</param>
         /// <param name="preCategory">可选显式预定义数据类别</param>
-        /// <param name="preNullableFields">可选显式预定义允许空值白名单</param>
-        /// <returns>推断构建出的全新不可变 TableMetadata 聚合实体</returns>
-        public static TableMetadata Infer(string tableId, string tableDir, string? metadataPath, StorageLayout? preLayout = null, StorageFormat? preFormat = null, PartitionMode? prePartition = null, TableCategory? preCategory = null, IReadOnlySet<string>? preNullableFields = null)
+        public static TableMetadata Infer(string tableId, string tableDir, string? metadataPath, StorageLayout? preLayout = null, StorageFormat? preFormat = null, PartitionMode? prePartition = null, TableCategory? preCategory = null, string? preTimeZone = null, IReadOnlyDictionary<string, string>? preAttrs = null)
         {
-            // 1. 布局模式判定：存在 year=* 目录即为 Hive 分区，或由预定义指定
-            StorageLayout layout = preLayout ?? (Directory.EnumerateDirectories(tableDir, "year=*").Any() ? StorageLayout.Hive : StorageLayout.Flat);
+            // 1. 布局模式判定：复用 StorageResolver 统一嗅探逻辑
+            bool hasHiveDirs = StorageResolver.IsHiveLayoutDirectory(tableDir);
+            StorageLayout layout = preLayout ?? (hasHiveDirs ? StorageLayout.Hive : StorageLayout.Flat);
 
             // 2. 寻找首个样本物理文件
-            bool isHiveDir = layout == StorageLayout.Hive || Directory.EnumerateDirectories(tableDir, "year=*").Any();
+            bool isHiveDir = layout == StorageLayout.Hive || hasHiveDirs;
             Func<string, bool> matchesFormat = preFormat switch
             {
                 StorageFormat.Parquet => f => f.EndsWith(".parquet", StringComparison.OrdinalIgnoreCase),
@@ -39,9 +38,7 @@ namespace CarrotBacktesting.NET.Data
                 _ => f => f.EndsWith(".parquet", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
             };
 
-            string? sampleFile = isHiveDir
-                ? Directory.EnumerateFiles(tableDir, "*.*", SearchOption.AllDirectories).FirstOrDefault(matchesFormat)
-                : Directory.EnumerateFiles(tableDir, "*.*", SearchOption.TopDirectoryOnly).FirstOrDefault(matchesFormat);
+            string? sampleFile = StorageResolver.FindFirstSampleFile(tableDir, isHiveDir, matchesFormat);
 
             if (string.IsNullOrEmpty(sampleFile))
             {
@@ -108,9 +105,7 @@ namespace CarrotBacktesting.NET.Data
                 }
             }
 
-            IReadOnlySet<string> nullableFields = preNullableFields ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            return new TableMetadata(tableId, tableDir, metadataPath, format, layout, fieldNames, fieldTypes, category, partition, nullableFields);
+            return new TableMetadata(tableId, tableDir, metadataPath, format, layout, fieldNames, fieldTypes, category, partition, preTimeZone, preAttrs);
         }
     }
 }

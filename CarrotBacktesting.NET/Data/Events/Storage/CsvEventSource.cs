@@ -21,7 +21,7 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(metadata);
             ArgumentNullException.ThrowIfNull(resolver);
@@ -30,6 +30,13 @@ namespace CarrotBacktesting.NET.Data
             var valueColumns = fieldNames.Where(f => !EntityMapper.ReservedEventKeys.Contains(f)).ToList();
             var ordinals = valueColumns.Select((f, idx) => (f, idx))
                 .ToDictionary(x => x.f, x => x.idx, StringComparer.OrdinalIgnoreCase);
+
+            IReadOnlySet<string> effectiveRequiredFields = DefaultDataColumns.ResolveRequiredFields(
+                requiredFields,
+                DefaultDataColumns.DefaultRequiredEventFields);
+            var allowNullFlags = valueColumns
+                .Select(c => DefaultDataColumns.IsNullAllowed(c, effectiveRequiredFields))
+                .ToArray();
 
             var files = resolver.ResolvePhysicalFiles(metadata, null, startDate, endDate);
             var data = new Dictionary<MarketTime, Dictionary<string, List<DataRow>>>();
@@ -45,17 +52,36 @@ namespace CarrotBacktesting.NET.Data
                 int tsIdx = reader.FindColumn(DefaultDataColumns.Timestamp);
                 var valueColIndices = valueColumns.Select(v => reader.FindColumn(v)).ToArray();
 
+                bool symbolRequired = symIdx >= 0 && !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Symbol, effectiveRequiredFields);
+                bool dateRequired = dtIdx >= 0 && !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, effectiveRequiredFields);
+                int rowIdx = 0;
                 while (reader.Read())
                 {
-                    string symbol = symIdx >= 0 ? reader.GetString(symIdx) : "";
+                    bool symIsNull = symIdx < 0 || reader.IsDBNull(symIdx) || reader.GetFieldSpan(symIdx).IsWhiteSpace();
+                    if (symIsNull && symbolRequired)
+                    {
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, DefaultDataColumns.Symbol, rowIdx);
+                    }
+                    string symbol = !symIsNull ? reader.GetString(symIdx) : "";
+
+                    if (dateRequired && (reader.IsDBNull(dtIdx) || reader.GetFieldSpan(dtIdx).IsWhiteSpace()))
+                    {
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, DefaultDataColumns.DateTime, rowIdx);
+                    }
                     MarketTime date = reader.ParseTime(dtIdx, tsIdx);
 
                     var values = new string[valueColumns.Count];
                     for (int i = 0; i < valueColumns.Count; i++)
                     {
                         int colIdx = valueColIndices[i];
-                        values[i] = colIdx >= 0 && !reader.IsDBNull(colIdx) ? reader.GetString(colIdx) : "";
+                        bool isNull = colIdx < 0 || reader.IsDBNull(colIdx) || reader.GetFieldSpan(colIdx).IsWhiteSpace();
+                        if (isNull && !allowNullFlags[i] && colIdx >= 0)
+                        {
+                            throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, valueColumns[i], rowIdx);
+                        }
+                        values[i] = !isNull ? reader.GetString(colIdx) : "";
                     }
+                    rowIdx++;
 
                     var row = new DataRow(symbol, date, values, ordinals);
 
@@ -95,13 +121,13 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
 
             var metadata = resolver.GetMetadata(tableId);
-            return LoadTable(metadata, resolver, startDate, endDate, nullableFields);
+            return LoadTable(metadata, resolver, startDate, endDate, requiredFields);
         }
     }
 }

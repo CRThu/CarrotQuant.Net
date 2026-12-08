@@ -348,9 +348,9 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                     await ParquetSerializer.SerializeAsync(samples, fs);
                 }
 
-                // 通过构造参数传入允许空值的字段集合
-                var allowList = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Close" };
-                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_allow_param", nullableFields: allowList);
+                // 通过构造参数显式传入空的 requiredFields 覆盖默认非空清单（允许 Close 为空）
+                var emptyRequired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_allow_param", requiredFields: emptyRequired);
                 Assert.AreEqual(2, source.TradeDates.Count);
 
                 double[] closes = new double[2];
@@ -388,8 +388,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                     await ParquetSerializer.SerializeAsync(samples, fs);
                 }
 
-                var allowList = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Volume", "TradeCount" };
-                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_nullable_int", nullableFields: allowList);
+                // Volume / TradeCount 不在默认非空核心列中，默认即可安全映射为哨兵值
+                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_nullable_int");
                 Assert.AreEqual(2, source.TradeDates.Count);
 
                 long[] volumes = new long[2];
@@ -448,8 +448,8 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 """;
                 File.WriteAllText(metadataPath, metaJson);
 
-                // 自动由 StorageResolver 读取 metadata.json 并注入白名单
-                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_allow_meta");
+                // 显式传 requiredFields = [] 覆盖默认核心列（允许 Close 为空并映射为 NaN）
+                using var source = TimeseriesSourceFactory.Create(tempDir, "test_table_allow_meta", requiredFields: new HashSet<string>());
                 Assert.AreEqual(2, source.TradeDates.Count);
 
                 double[] closes = new double[2];
@@ -682,9 +682,9 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 }
                 """);
 
-                // 外部也传入允许空值字段，触发合并逻辑
-                var externalAllow = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Close" };
-                using var source = TimeseriesSourceFactory.Create(tempDir, "dto_table", nullableFields: externalAllow);
+                // 仅将 Close 设为必填，OptionalTime 允许为空
+                var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Close" };
+                using var source = TimeseriesSourceFactory.Create(tempDir, "dto_table", requiredFields: required);
 
                 Assert.AreEqual(2, source.TradeDates.Count);
                 double[] closes = new double[2];
@@ -1140,12 +1140,67 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 }
                 """);
 
-                using var source = TimeseriesSourceFactory.Create(tempDir, tableId);
+                using var source = TimeseriesSourceFactory.Create(tempDir, tableId, requiredFields: new HashSet<string>());
                 double[] closes = new double[2];
 
                 source.ReadSymbolSeries("sh.600000", "Close", 0, 2, closes);
                 Assert.AreEqual(10.0, closes[0], 1e-4);
-                Assert.IsTrue(double.IsNaN(closes[1]), "白名单中的 NULL 必须安全映射为 NaN 哨兵");
+                Assert.IsTrue(double.IsNaN(closes[1]), "非必填列中的 NULL 必须安全映射为 NaN 哨兵");
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        public class FloatRowSample
+        {
+            public string Symbol { get; set; } = "";
+            public DateTime Date { get; set; }
+            public float Close { get; set; }
+        }
+
+        [TestMethod]
+        public async Task ReadFieldRange_And_ReadSymbolSeries_EdgeCases_WorkCorrectly()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "test_parquet_range_" + Guid.NewGuid().ToString("N"));
+            string y2024 = Path.Combine(tempDir, "range_tbl", "year=2024");
+            string y2025 = Path.Combine(tempDir, "range_tbl", "year=2025");
+            Directory.CreateDirectory(y2024);
+            Directory.CreateDirectory(y2025);
+
+            try
+            {
+                using (var fs = File.Create(Path.Combine(y2024, "data.parquet")))
+                {
+                    await ParquetSerializer.SerializeAsync(new[]
+                    {
+                        new FloatRowSample { Symbol = "sh.600000", Date = new DateTime(2024, 12, 31), Close = 10.5f },
+                        new FloatRowSample { Symbol = "sz.000001", Date = new DateTime(2024, 12, 31), Close = 20.5f }
+                    }, fs);
+                }
+                using (var fs = File.Create(Path.Combine(y2025, "data.parquet")))
+                {
+                    await ParquetSerializer.SerializeAsync(new[]
+                    {
+                        new FloatRowSample { Symbol = "sh.600000", Date = new DateTime(2025, 1, 2), Close = 11.5f }
+                    }, fs);
+                }
+
+                using var source = (ParquetTimeseriesSource)TimeseriesSourceFactory.Create(tempDir, "range_tbl");
+
+                // 1. ReadSymbolSeries length == 0 安全返回, length < 0 抛异常
+                source.ReadSymbolSeries("sh.600000", "Close", 0, 0, Span<double>.Empty);
+                Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+                    source.ReadSymbolSeries("sh.600000", "Close", 0, -1, Span<double>.Empty));
+
+                // 2. ReadFieldRange<double> 跨多个 Hive 年份文件提取 + float->double 转换 + 缺口 NaN
+                var dest = new double[2 * 2];
+                source.ReadFieldRange("Close", 0, 2, dest);
+                Assert.AreEqual(10.5, dest[0], 1e-4);
+                Assert.AreEqual(20.5, dest[1], 1e-4);
+                Assert.AreEqual(11.5, dest[2], 1e-4);
+                Assert.IsTrue(double.IsNaN(dest[3]));
             }
             finally
             {

@@ -256,36 +256,36 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 var intField = reader.Schema.FindDataFieldIgnoreCase("NullableInt")!;
                 var strField = reader.Schema.FindDataFieldIgnoreCase("NullableStr")!;
 
-                // 1. 未配置白名单时，任何含有 null 的列必须直接抛出方案 C 诊断异常
+                // 1. 显式声明 required_fields (含通配符 "*") 时，任何含有 null 的列必须直接抛出诊断异常
+                var strictAll = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "*" };
                 var ex1 = Assert.ThrowsException<InvalidDataException>(() =>
                 {
-                    groupReader.ReadStringColumn(dblField, rowCount);
+                    groupReader.ReadStringColumn(dblField, rowCount, strictAll);
                 });
                 Assert.IsTrue(ex1.Message.Contains("NullableDouble") && ex1.Message.Contains("共 1/2 行无效") && ex1.Message.Contains("[0]"));
 
                 var ex2 = Assert.ThrowsException<InvalidDataException>(() =>
                 {
-                    groupReader.ReadStringColumn(intField, rowCount);
+                    groupReader.ReadStringColumn(intField, rowCount, strictAll);
                 });
                 Assert.IsTrue(ex2.Message.Contains("NullableInt") && ex2.Message.Contains("共 1/2 行无效") && ex2.Message.Contains("[0]"));
 
                 var ex3 = Assert.ThrowsException<InvalidDataException>(() =>
                 {
-                    groupReader.ReadStringColumn(strField, rowCount);
+                    groupReader.ReadStringColumn(strField, rowCount, strictAll);
                 });
                 Assert.IsTrue(ex3.Message.Contains("NullableStr") && ex3.Message.Contains("共 1/2 行无效") && ex3.Message.Contains("[0]"));
 
-                // 2. 显式配置白名单后，允许 null 并正确回退为空字符串
-                var allowList = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "NullableDouble", "NullableInt", "NullableStr" };
-                var dblStrs = groupReader.ReadStringColumn(dblField, rowCount, allowList);
+                // 2. 未列入 required_fields 时，默认允许 null 并正确回退为空字符串
+                var dblStrs = groupReader.ReadStringColumn(dblField, rowCount);
                 Assert.AreEqual("", dblStrs[0]);
                 Assert.AreEqual("42.5", dblStrs[1]);
 
-                var intStrs = groupReader.ReadStringColumn(intField, rowCount, allowList);
+                var intStrs = groupReader.ReadStringColumn(intField, rowCount);
                 Assert.AreEqual("", intStrs[0]);
                 Assert.AreEqual("100", intStrs[1]);
 
-                var strStrs = groupReader.ReadStringColumn(strField, rowCount, allowList);
+                var strStrs = groupReader.ReadStringColumn(strField, rowCount);
                 Assert.AreEqual("", strStrs[0]);
                 Assert.AreEqual("hello", strStrs[1]);
             }
@@ -320,16 +320,16 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 int rowCount = (int)groupReader.RowCount;
                 var dtField = reader.Schema.FindDataFieldIgnoreCase("NullableDt")!;
 
-                // 1. 未声明白名单：抛出方案 C 诊断异常
+                // 1. 在 required_fields 中声明非空：抛出诊断异常
+                var req = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "NullableDt" };
                 var ex = Assert.ThrowsException<InvalidDataException>(() =>
                 {
-                    groupReader.ReadTimeColumn(dtField, rowCount);
+                    groupReader.ReadTimeColumn(dtField, rowCount, req);
                 });
                 Assert.IsTrue(ex.Message.Contains("NullableDt") && ex.Message.Contains("共 1/2 行无效") && ex.Message.Contains("[0]"));
 
-                // 2. 显式声明白名单：允许并通过并填 MinValue
-                var allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "NullableDt" };
-                var dates = groupReader.ReadTimeColumn(dtField, rowCount, allow);
+                // 2. 不在 required_fields 中：允许并通过并填 MinValue
+                var dates = groupReader.ReadTimeColumn(dtField, rowCount);
                 Assert.AreEqual(MarketTime.MinValue, dates[0]);
                 Assert.AreEqual(new MarketTime(2025, 1, 2), dates[1]);
             }

@@ -91,7 +91,7 @@ CarrotQuant.NET 采用契约解耦的**多层分离架构**，各层之间通过
 - `TimeseriesSourceFactory`: 时序数据源工厂，根据 `StorageResolver.GetFormat(tableId)` 自动派发构建 `CsvTimeseriesSource` 或 `ParquetTimeseriesSource`，调用端零物理格式耦合。
 - `ReadSymbolSeries<T>(symbol, fieldName, startIndex, length, destination)`: 直接写入调用方提供的内存块，严格零拷贝；`T : unmanaged` 约束兼容 MMF/连续内存布局。
 - `CsvTimeseriesSource`: 遵循 `PartitionMode.Symbol` 强制标准规范，支持 Hive 分区 `{root}/{table_id}/year={yyyy}/{symbol}.csv` 与 Flat 结构；基于 Sylvan.Data.Csv 流式解析，标的代码权威绑定文件名，行内绝无 symbol 列比对与分配开销，泛型分发 `ValueConverter<T>` 零装箱转换。
-- `ParquetTimeseriesSource`: 支持按年/月分区 `{root}/{table_id}/year={yyyy}/[month={mm}/]data.parquet` 或单文件；基于 `YearCache` 按需列缓存解压，通过 `Unsafe.As` 零拷贝转换。**实行全局严格零空值（Zero-Tolerance NULL）契约**：默认全表全列严禁 NULL，一旦在解包中检测到未在白名单中的字段存在 NULL，立即统计损坏总数、占比并打印前 5 个损坏样本行号，抛出强类型 `InvalidDataException` 阻断加载；仅对在 `metadata.json` 或 `TimeseriesConfig.NullableFields` 白名单中显式声明的字段放行并安全映射为 NaN/默认哨兵。
+- `ParquetTimeseriesSource`: 支持按年/月/日三级 Hive 分区 `{mount}/{table_dir}/year={yyyy}/[month={mm}/[day={dd}/]]data.parquet` 或单文件；采用流式无常驻文件池按块提取（`ReadFieldRange`），通过 `Unsafe.As` 零拷贝转换。**实行非空必填清单（`required_fields`）契约**：默认仅对核心结构与基础行情列（`symbol`/`timestamp`/`open`/`high`/`low`/`close`）严禁 NULL，其余衍生列安全映射为 `NaN`/哨兵；支持在 YAML 中通过 `required_fields`（含通配符 `["*"]`）灵活覆写。
 - **统一稠密矩阵载体**：系统统一采用 `ChunkMatrix2D<T>`（`IReadOnlyMatrix2D<T>`）作为全市场稠密数据载体。横向截面快照统一由行切片（`ReadOnlyRowView<T>`）提供，纵向时序统一由列切片（`ReadOnlyColumnView<T>`）提供，回测与实盘统一由 Matrix 供给。
 
 ### 2. 内存层接口与 Matrix 访问
@@ -164,13 +164,13 @@ ITimeseriesSource ──(构造时扫描)──► IMarketMetadata (TradeDates, 
   - 1:N 便捷多值提取：`table.GetValues("sh.600000", "board_name")`；
   - 1:N 多行安全获取：`table.GetRows("sh.600000")`。
 - **FieldRegistry**: 标的维表注册中心，支持 `Fields["table"]` 索引器获取维表。
-- **FieldSourceFactory**: 物理维表加载工厂，支持 CSV 与 Parquet 平铺表直接映射为单一内核动态维表（`FieldTable`），严格遵循零空值契约并支持通过 `nullableFields` 白名单放行空值。
+- **FieldSourceFactory**: 物理维表加载工厂，支持 CSV 与 Parquet 平铺表直接映射为单一内核动态维表（`FieldTable`），支持通过 `requiredFields` 校验指定非空列。
 
 ### 6. 存储调度与元数据注册 (StorageResolver & TableMetadata)
 
 - **单一内核实例与正交职责**:
-  - **`IStorageResolver` / `StorageResolver`**：数据区单一权威调度实例内核，内部管理指定 `StorageRoot` 的不可变元数据缓存（`_metadataCache`）与 Hive 目录拓扑缓存（`_topologyCache`），天然环境隔离，随作用域 GC 回收，退出零脏状态。
-  - **`TableMetadata`**：不可变元数据聚合模型（单一事实来源 SSOT），强类型统筹 `StorageFormat`、`StorageLayout`、`TableCategory`、`PartitionMode`、Schema 字段与空值白名单（`NullableFields`）。
+  - **`IStorageResolver` / `StorageResolver`**：数据区单一权威调度实例内核，支持多挂载点（`Mounts`）与 `metadata.json["table_id"]` 逻辑表跨区寻址（First-match wins），以及 Flat / Hive（`year`/`month`/`day`）多级分区拓扑缓存剪枝，全系统由 `DataConfig.CreateResolver()` 单点构建复用，随作用域 GC 回收。
+  - **`TableMetadata`**：不可变元数据聚合模型（单一事实来源 SSOT），强类型统筹 `StorageFormat`、`StorageLayout`、`TableCategory`、`PartitionMode` 与 Schema 字段。
   - **`TableMetadataInferer`**：内部无状态静态纯函数，仅在表目录缺少 `metadata.json` 时流式嗅探样本文件推断 Schema，用完即走，零实例状态。
 - **直通优化与工厂解耦**:
   - 工厂层（`TimeseriesSourceFactory`, `EventSourceFactory`, `FieldSourceFactory`）负责将调度器解构出 `TableMetadata` 并精准注入给底层驱动；
@@ -178,11 +178,11 @@ ITimeseriesSource ──(构造时扫描)──► IMarketMetadata (TradeDates, 
 - **纵向批量加载流程**:
   1. `StorageResolver.ResolvePhysicalFiles()` 按表与日期区间返回物理文件列表。
   2. `CsvTimeseriesSource` / `ParquetTimeseriesSource` 构造时扫描文件建立代码与全局交易日并集（Schema 字段由 `IMarketMetadata` 自包含权威供给，零外部耦合）。
-  3. `TimeseriesRegistry.GetMatrix<T>()` 调度 `TimeseriesCacheManager<T>`，优先检查 `ITimeseriesCache`（支持 LZ4 原生块压缩与 4096 行分块），命中时直接单块解压注入非托管连续内存返回 `ChunkMatrix2D<T>`；未命中或不兼容时从源数据加载并持久化至 `.cache/{tableId}/{fieldName}/`。内存采用定长环形页表槽位管理（`max_pages`，默认 4），通过单指令双边界检查拦截越界访问；引擎推进时通过 `StepTo` 自动滑动窗口淘汰冷块，并由后台异步预读（`prefetch`，默认 true；实盘 Living 下一票否决强行关闭）下一块。实盘单行追加由 `TimeseriesCacheManager.AppendRow` 驱动，达到 4096 行时自动执行跨页轮转（Rollover），并通过 `Commit()` 精准增量落盘活跃分块，历史分块零写放大。单标的回测（$N=1$）可通过 `provider.GetSeries<T>()` 直接获取全周期只读一维列视图。策略回溯深度通过 `IStrategy.Lookback`（默认 200）与 `IStrategyPipeline.Lookback`（子策略自动取最大值）统筹定义。
+  3. `TimeseriesRegistry.GetMatrix<T>()` 调度 `TimeseriesCacheManager<T>`，优先检查外置 `ITimeseriesCache`（`Data.Cache.Dir`，按 `{tableId}/{range}` 区间隔离、LZ4 原生块压缩与 `ChunkMb` 默认 64MB 自动换算的 2 的幂分块），命中时直接单块解压注入非托管连续内存返回 `ChunkMatrix2D<T>`；未命中或不兼容时流式按页从源数据写入持久化缓存。内存采用定长环形槽位管理（`CacheConfig` 与 `TimeseriesCacheOptions` 均默认 `MaxChunks = 4`），通过单指令双边界检查拦截越界访问；引擎推进时通过 `StepTo` 自动滑动窗口淘汰冷块，并由后台异步预读（`prefetch`，默认 true；实盘 Living 下一票否决强行关闭）下一块。实盘单行追加由 `TimeseriesCacheManager.AppendRow` 驱动，达到分页边界时自动执行跨页轮转（Rollover），并通过 `Commit()` 精准增量落盘活跃分块，历史分块零写放大。单标的回测（$N=1$）可通过 `provider.GetSeries<T>()` 直接获取全周期只读一维列视图。策略回溯深度通过 `IStrategy.Lookback`（默认 200）与 `IStrategyPipeline.Lookback`（子策略自动取最大值）统筹定义。
 - **ReadSymbolSeries 核心机制**:
   - 方法契约：`ReadSymbolSeries(symbol, fieldName, startIndex, length, destination)`
   - CSV：定位 `{symbol}.csv` 逐行流式解析，按日期二分查找写入 `destination`，通过 `ValueConverter<T>` 零装箱转换。
-  - Parquet：从 `YearCache` 预解压列直接按股票偏移批量拷贝，通过 `Unsafe.As` 零拷贝转换。
+  - Parquet：流式打开命中的物理文件，按 RowGroup 提取后即释放，通过 `Unsafe.As` 零拷贝转换。
 
 ### 7. 数据层模块化物理布局 (Data Directory Structure)
 
@@ -370,7 +370,7 @@ ITimeseriesSource ──(构造时扫描)──► IMarketMetadata (TradeDates, 
    - `GetField` 引入 `_priceFields` 白名单校验，仅对声明的价格字段在 Post 模式下乘因子，市盈率（PE）、换手率、成交笔数等非价格衍生字段严格受白名单保护，杜绝误乘。
 4. **除权因子专职管理 (`AdjustmentProvider`) 与本地 LZ4 缓存**:
    - 彻底与策略事件流（`Events`）解耦，废除 `IsCumulative` 临时补丁，由专职的 `AdjustmentProvider` 统一接管因子生命周期；
-   - **默认开启二进制缓存 (`Cache = true`)**: 优先探测本地 LZ4 块压缩缓存（`.cache/{table}/{field}/`），严格校验标的代码池列宽与全序列交易日历；命中时直接解压为非托管矩阵，原始除权文件 **0 读取、0 堆解析**，启动耗时收敛至 ~5ms；
+   - **复用全局外置缓存配置 (`Data.Cache`)**: 当全局开启 `Cache` 且配置 `Dir` 时，优先探测外置区间隔离的 LZ4 块压缩缓存（`{Dir}/{tableId}/{yyyyMMdd}_{yyyyMMdd}/`），严格校验标的代码池列宽与全序列交易日历；命中时直接解压为非托管矩阵，原始除权文件 **0 读取、0 堆解析**，启动耗时收敛至 ~5ms；
    - **全历史滚存与非交易日推进**: 缓存未命中时专职加载完整历史除权事件，有序迭代器自动推进合并周末/节假日事件，并执行行情跨模态时序前置严格比对与 Warning 诊断。
 
 ---

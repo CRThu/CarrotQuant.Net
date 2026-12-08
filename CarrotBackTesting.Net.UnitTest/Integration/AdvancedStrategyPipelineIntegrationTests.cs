@@ -112,14 +112,13 @@ public class AdvancedStrategyPipelineIntegrationTests
     {
         var dataConfig = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
                 new()
                 {
                     TableId = "ashare.kline.1d.raw.baostock",
-                    Fields = new List<string> { "close", "volume" },
-                    Cache = false
+                    Fields = new List<string> { "close", "volume" }
                 }
             }
         };
@@ -210,14 +209,13 @@ public class AdvancedStrategyPipelineIntegrationTests
     {
         var dataConfig = new DataConfig
         {
-            Root = _csvRoot,
+            Mounts = new List<string> { _csvRoot },
             Timeseries = new List<TimeseriesConfig>
             {
                 new()
                 {
                     TableId = "ashare.kline.1d.raw.baostock",
-                    Fields = new List<string> { "close" },
-                    Cache = false
+                    Fields = new List<string> { "close" }
                 }
             },
             Events = new List<EventStreamConfig>
@@ -334,7 +332,8 @@ public class AdvancedStrategyPipelineIntegrationTests
               initial_cash: 500000.0
               fee_rate: 0.0003
             data:
-              root: "{csvRootNormalized}"
+              mounts:
+                - "{csvRootNormalized}"
               timeseries:
                 - table_id: ashare.kline.1d.raw.baostock
                   fields:

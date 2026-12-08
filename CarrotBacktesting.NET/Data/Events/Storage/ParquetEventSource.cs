@@ -20,28 +20,15 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(metadata);
             ArgumentNullException.ThrowIfNull(resolver);
 
             var fieldNames = metadata.FieldNames;
-            var resolverFields = metadata.NullableFields;
-            IReadOnlySet<string> effectiveNullableFields;
-            if (nullableFields == null || nullableFields.Count == 0)
-            {
-                effectiveNullableFields = resolverFields;
-            }
-            else if (resolverFields == null || resolverFields.Count == 0)
-            {
-                effectiveNullableFields = nullableFields;
-            }
-            else
-            {
-                var merged = new HashSet<string>(resolverFields, StringComparer.OrdinalIgnoreCase);
-                foreach (var f in nullableFields) merged.Add(f);
-                effectiveNullableFields = merged;
-            }
+            IReadOnlySet<string> effectiveRequiredFields = DefaultDataColumns.ResolveRequiredFields(
+                requiredFields,
+                DefaultDataColumns.DefaultRequiredEventFields);
 
             var valueColumns = fieldNames.Where(f => !EntityMapper.ReservedEventKeys.Contains(f)).ToList();
             var ordinals = valueColumns.Select((f, idx) => (f, idx))
@@ -70,13 +57,13 @@ namespace CarrotBacktesting.NET.Data
                     {
                         using var groupReader = reader.OpenRowGroupReader(g);
                         int rowCount = (int)groupReader.RowCount;
-                        string[] symbols = symField != null ? groupReader.ReadStringColumn(symField, rowCount, effectiveNullableFields) : new string[rowCount];
-                        MarketTime[] dates = dtField != null ? groupReader.ReadTimeColumn(dtField, rowCount, effectiveNullableFields) : new MarketTime[rowCount];
+                        string[] symbols = symField != null ? groupReader.ReadStringColumn(symField, rowCount, effectiveRequiredFields) : new string[rowCount];
+                        MarketTime[] dates = dtField != null ? groupReader.ReadTimeColumn(dtField, rowCount, effectiveRequiredFields) : new MarketTime[rowCount];
                         string?[]?[] valueArrays = new string?[valueColumns.Count][];
                         for (int v = 0; v < valueColumns.Count; v++)
                         {
                             var vf = valueFields[v];
-                            valueArrays[v] = vf != null ? groupReader.ReadStringColumn(vf, rowCount, effectiveNullableFields) : null;
+                            valueArrays[v] = vf != null ? groupReader.ReadStringColumn(vf, rowCount, effectiveRequiredFields) : null;
                         }
 
                         for (int r = 0; r < rowCount; r++)
@@ -135,13 +122,13 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            IReadOnlySet<string>? nullableFields = null)
+            IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
 
             var metadata = resolver.GetMetadata(tableId);
-            return LoadTable(metadata, resolver, startDate, endDate, nullableFields);
+            return LoadTable(metadata, resolver, startDate, endDate, requiredFields);
         }
     }
 }
