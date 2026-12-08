@@ -362,7 +362,7 @@ namespace CarrotBacktesting.NET.Data
                     if (!isNullable || def[i] > 0)
                     {
                         DateTimeOffset dto = dtoArr[valIdx++];
-                        times[i] = sourceTimeZone != null ? new MarketTime(dto.UtcTicks) : new MarketTime(dto.DateTime.Ticks);
+                        times[i] = new MarketTime(dto.UtcTicks);
                     }
                     else
                     {
@@ -385,7 +385,7 @@ namespace CarrotBacktesting.NET.Data
                     if (!isNullable || def[i] > 0)
                     {
                         var mt = MarketTime.FromUnixTimeMilliseconds(tsArr[valIdx++]);
-                        times[i] = sourceTimeZone != null ? mt : new MarketTime(mt.ToDateTime().Ticks);
+                        times[i] = mt;
                     }
                     else
                     {
@@ -405,7 +405,7 @@ namespace CarrotBacktesting.NET.Data
                     string? s = strArr[i];
                     if (!string.IsNullOrEmpty(s) && MarketTime.TryParse(s.AsSpan(), sourceTimeZone, out var mt))
                     {
-                        times[i] = sourceTimeZone != null ? mt : new MarketTime(mt.ToDateTime().Ticks);
+                        times[i] = mt;
                     }
                     else
                     {

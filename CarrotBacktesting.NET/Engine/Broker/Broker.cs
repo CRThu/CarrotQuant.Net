@@ -21,6 +21,7 @@ public sealed class Broker : IBroker, IBrokerEngineDriver, IAccountSnapshotProvi
     private readonly IFieldRegistry? _fields;
     private readonly IMonitor? _monitor;
     private readonly TimeZoneInfo _timeZone;
+    internal TimeZoneInfo ExchangeTimeZone => _timeZone;
     private readonly AccountLedger _ledger;
     private readonly object _syncLock = new();
 
@@ -74,7 +75,7 @@ public sealed class Broker : IBroker, IBrokerEngineDriver, IAccountSnapshotProvi
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _fields = fields;
         _monitor = monitor;
-        _timeZone = config.TimeZone ?? TimeZoneInfo.Utc;
+        _timeZone = config.ResolvedTimeZone ?? TimeZoneInfo.Utc;
         _ledger = new AccountLedger(config, fields);
 
         _gateway.OnExecution += HandleExecution;
@@ -1241,14 +1242,7 @@ public sealed class Broker : IBroker, IBrokerEngineDriver, IAccountSnapshotProvi
         }
     }
 
-    private MarketTime ToExchangeDate(MarketTime time)
-    {
-        if (_timeZone.Equals(TimeZoneInfo.Utc))
-        {
-            return time.Date;
-        }
-        return time.ToExchangeTime(_timeZone).Date;
-    }
+    private MarketTime ToExchangeDate(MarketTime time) => _config.ToExchangeDate(time);
 
     private double GetMultiplier(string symbol)
     {

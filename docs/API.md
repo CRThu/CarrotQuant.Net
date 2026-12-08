@@ -44,12 +44,12 @@ public static class SessionConfigLoader
 ### 2. 配置模型
 - **`SessionConfig`**: 顶层聚合配置四大支柱：`EngineConfig Engine`、`BrokerConfig Broker`、`DataConfig Data` 与可选的 `PipelineConfiguration? Pipeline`。
 - **`EngineConfig`**: 引擎自身参数：`Mode` (`backtest`/`living`)、`StartDate` (DateTime?)、`EndDate` (DateTime?)。
-- **`BrokerConfig`**: `InitialCash` (double)、`SettleDays` (int: 0 即 T+0, 1 即 T+1)、`AllowShort` (bool)、`FeeRate` (double)、`MinFee` (double)、`Slippage` (double)、`VolumeLimit` (double)、`CheckLimit` (bool)、`CancelPendingOrdersOnDailyClose` (bool)、`Multiplier` (double)、`MarginRate` (double)、`OnLiquidation` (Action<string, decimal, ExecutionReport>?)，对称覆盖 Hook，以及内置静态市场预设（`Universal`, `AStock`, `Futures`, `Crypto`）。
+- **`BrokerConfig`**: `InitialCash` (double)、`SettleDays` (int: 0 即 T+0, 1 即 T+1)、`AllowShort` (bool)、`FeeRate` (double)、`MinFee` (double)、`Slippage` (double)、`VolumeLimit` (double)、`CheckLimit` (bool)、`CancelPendingOrdersOnDailyClose` (bool)、`Multiplier` (double)、`MarginRate` (double)、`TimeZone` (string?: YAML/JSON 键 `timezone`，默认 null 自动继承主表时区)、`ResolvedTimeZone` (TimeZoneInfo)、`OnLiquidation` (Action<string, decimal, ExecutionReport>?)，对称覆盖 Hook，以及内置静态市场预设（`Universal`, `AStock`, `Futures`, `Crypto`）。
 - **`DataConfig`**: `Mounts` (`List<string>`)、`Cache` (`CacheConfig`)、`Timeseries` (`List<TimeseriesConfig>`)、`Events` (`List<EventStreamConfig>`)、`Fields` (`List<FieldTableConfig>`)、`Adjust` (`AdjustmentConfig`)。
 - **`CacheConfig`**: `Enabled` (bool: 默认 true)、`Dir` (string: 默认 `".cache"`)、`Refresh` (`CacheRefreshMode`: `Lazy` / `Auto` / `Force`)、`Compression` (`CacheCompression`: `Lz4` / `None`)、`ChunkMb` (int: 默认 `64`)、`MaxChunks` (int: 默认 `4`)、`CommitBatchSize` (int: 默认 `64`)、`Prefetch` (bool: 默认 true)。
 - **`AdjustmentConfig`**: `Mode` (`AdjustmentMode`: `None` / `Post`)、`TableId` (string: 默认 "adjustments")、`FactorField` (string: 默认 "back_adj_factor")、`PriceFields` (`List<string>`: 默认 ["open", "high", "low", "close"])。
-- **`TimeseriesConfig`**: `TableId` (string)、`Fields` (`List<string>?`)、`Primary` (bool)、`TimeOffset` (string?)、`TimeZone` (string?)、`RequiredFields` (`List<string>?`)。
-- **`EventStreamConfig`**: `Name` (string)、`TableId` (string)、`Fields` (`List<string>?`)、`TimeZone` (string?)、`RequiredFields` (`List<string>?`)。
+- **`TimeseriesConfig`**: `TableId` (string)、`Fields` (`List<string>?`)、`Primary` (bool)、`TimeOffset` (string?)、`RequiredFields` (`List<string>?`)。
+- **`EventStreamConfig`**: `Name` (string)、`TableId` (string)、`Fields` (`List<string>?`)、`RequiredFields` (`List<string>?`)。
 - **`FieldTableConfig`**: `Name` (string)、`TableId` (string)、`KeyColumn` (string?)、`ValueColumns` (`List<string>?`)、`RequiredFields` (`List<string>?`)。
 
 > 详细参数字典、类型、默认值与必填约束详见 [配置参数全量字典 (configuration.md)](configuration.md#二配置参数全量字典-parameter-reference)。
@@ -656,8 +656,10 @@ namespace CarrotBacktesting.NET.Data;
 
 public static class EventSourceFactory
 {
-    public static IEventTable Create(IStorageResolver resolver, string tableId, DateTime? startDate = null, DateTime? endDate = null);
-    public static IEventTable Create<T>(IStorageResolver resolver, string tableId, DateTime? startDate = null, DateTime? endDate = null) where T : class;
+    public static IEventTable Create(TableMetadata metadata, IStorageResolver resolver, MarketTime? startDate = null, MarketTime? endDate = null, IReadOnlySet<string>? requiredFields = null);
+    public static IEventTable Create(IStorageResolver resolver, string tableId, MarketTime? startDate = null, MarketTime? endDate = null, IReadOnlySet<string>? requiredFields = null);
+    public static IEventTable Create(string mount, string tableId, MarketTime? startDate = null, MarketTime? endDate = null, IReadOnlySet<string>? requiredFields = null);
+    public static IEventTable Create(IEnumerable<string> mounts, string tableId, MarketTime? startDate = null, MarketTime? endDate = null, IReadOnlySet<string>? requiredFields = null);
 }
 ```
 

@@ -94,7 +94,8 @@ public sealed record SimulatedOrderSnapshot(
 /// </summary>
 public sealed record ExchangeSnapshot(
     IReadOnlyDictionary<string, double> MarketPrices,
-    IReadOnlyList<SimulatedOrderSnapshot> PendingOrders
+    IReadOnlyList<SimulatedOrderSnapshot> PendingOrders,
+    MarketTime LastStepExchangeDate = default
 );
 
 /// <summary>

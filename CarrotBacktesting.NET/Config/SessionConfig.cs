@@ -230,13 +230,6 @@ namespace CarrotBacktesting.NET.Config
         public string? TimeOffset { get; set; }
 
         /// <summary>
-        /// 数据源时间戳时区标识符（遵循 IANA 标准如 "Asia/Shanghai", "America/New_York", "UTC"）。
-        /// 若数据源时间戳为无时区本地时间，将根据此时区转换为全局单调的 UTC 时间戳。
-        /// 若为 null 或空字符串，则假定数据源时间戳本身已为 UTC 时间。
-        /// </summary>
-        public string? TimeZone { get; set; }
-
-        /// <summary>
         /// 非空必填字段清单（YAML 配置：required_fields）。
         /// 未配置时采用时序表默认核心列；显式配置时整体覆盖；配为 ["*"] 表示全表严禁 NULL；其余列遇到 NULL 自动转为 NaN。
         /// </summary>
@@ -251,12 +244,6 @@ namespace CarrotBacktesting.NET.Config
         public string Name { get; set; } = "";
         public string TableId { get; set; } = "";
         public List<string>? Fields { get; set; }
-
-        /// <summary>
-        /// 事件数据源时间戳时区标识符（遵循 IANA 标准如 "Asia/Shanghai", "America/New_York", "UTC"）。
-        /// 若为 null 或空字符串，则假定事件数据源时间戳本身已为 UTC 时间。
-        /// </summary>
-        public string? TimeZone { get; set; }
 
         /// <summary>
         /// 非空必填字段清单（YAML 配置：required_fields）。

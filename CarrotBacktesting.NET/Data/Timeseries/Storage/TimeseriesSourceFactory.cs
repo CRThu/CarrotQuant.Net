@@ -17,7 +17,6 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(metadata);
@@ -25,8 +24,8 @@ namespace CarrotBacktesting.NET.Data
 
             return metadata.Format switch
             {
-                StorageFormat.Csv => new CsvTimeseriesSource(metadata, resolver, startDate, endDate, timeZone, requiredFields),
-                StorageFormat.Parquet => new ParquetTimeseriesSource(metadata, resolver, startDate, endDate, timeZone, requiredFields),
+                StorageFormat.Csv => new CsvTimeseriesSource(metadata, resolver, startDate, endDate, requiredFields),
+                StorageFormat.Parquet => new ParquetTimeseriesSource(metadata, resolver, startDate, endDate, requiredFields),
                 _ => throw new NotSupportedException($"Unsupported market series storage format: '{metadata.Format}' for table '{metadata.TableId}'.")
             };
         }
@@ -39,14 +38,13 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
         {
             ArgumentNullException.ThrowIfNull(resolver);
             ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
 
             var metadata = resolver.GetMetadata(tableId);
-            return Create(metadata, resolver, startDate, endDate, timeZone, requiredFields);
+            return Create(metadata, resolver, startDate, endDate, requiredFields);
         }
 
         /// <summary>
@@ -57,10 +55,9 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
         {
-            return Create(new StorageResolver(mount), tableId, startDate, endDate, timeZone, requiredFields);
+            return Create(new StorageResolver(mount), tableId, startDate, endDate, requiredFields);
         }
 
         /// <summary>
@@ -71,10 +68,9 @@ namespace CarrotBacktesting.NET.Data
             string tableId,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
         {
-            return Create(new StorageResolver(mounts), tableId, startDate, endDate, timeZone, requiredFields);
+            return Create(new StorageResolver(mounts), tableId, startDate, endDate, requiredFields);
         }
     }
 }

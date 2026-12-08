@@ -45,6 +45,8 @@ namespace CarrotBacktesting.NET.Engine
         private readonly IndicatorRegistry _indicators;
 
         private readonly IStorageResolver? _resolver;
+        private readonly TimeZoneInfo _exchangeTimeZone;
+        internal TimeZoneInfo ExchangeTimeZone => _exchangeTimeZone;
         private MarketTime _lastDate = MarketTime.MinValue;
 
         private const int StateVersion = 1;
@@ -180,6 +182,9 @@ namespace CarrotBacktesting.NET.Engine
             _recorder = recorder ?? new TradingRecorder();
             _progressReporter = progress ?? (monitor as IProgress<EngineProgress>);
             _resolver = resolver;
+            _exchangeTimeZone = (broker as Broker.Broker)?.ExchangeTimeZone
+                ?? (_simExchange as SimulatedExchangeGateway)?.Config.ResolvedTimeZone
+                ?? TimeZoneInfo.Utc;
 
             _marketData = new MarketDataProvider(timeseries, _adjustConfig, _resolver, events, _monitor, cacheConfig);
             _context = new EngineContext(timeseries, broker, market, events, fields, recorder: _recorder, marketData: _marketData);
@@ -235,8 +240,27 @@ namespace CarrotBacktesting.NET.Engine
                 resolver = data.Resolver;
             }
 
-            var simGateway = new SimulatedExchangeGateway(sessionConfig.Broker, activeFields);
-            var broker = new Broker.Broker(simGateway, sessionConfig.Broker, activeFields, monitor);
+            if (resolver == null && sessionConfig.Data.Mounts.Count > 0)
+            {
+                resolver = sessionConfig.Data.CreateResolver();
+            }
+
+            // 当用户未显式配置 Broker 清算时区（TimeZone 为 null）时，自动派生继承主时序表 metadata.json["timezone"]（不篡改原 SessionConfig）
+            BrokerConfig effectiveBrokerConfig = sessionConfig.Broker;
+            if (string.IsNullOrWhiteSpace(effectiveBrokerConfig.TimeZone) && resolver != null && sessionConfig.Data.Timeseries.Count > 0)
+            {
+                var primaryCfg = sessionConfig.Data.Timeseries.FirstOrDefault(t => t.Primary) ?? sessionConfig.Data.Timeseries[0];
+                string? primaryTz = !string.IsNullOrWhiteSpace(primaryCfg.TableId) && resolver.HasTable(primaryCfg.TableId)
+                    ? resolver.GetMetadata(primaryCfg.TableId).TimeZone
+                    : null;
+                if (!string.IsNullOrWhiteSpace(primaryTz))
+                {
+                    effectiveBrokerConfig = effectiveBrokerConfig.WithTimeZone(primaryTz);
+                }
+            }
+
+            var simGateway = new SimulatedExchangeGateway(effectiveBrokerConfig, activeFields);
+            var broker = new Broker.Broker(simGateway, effectiveBrokerConfig, activeFields, monitor);
 
             IStrategyPipeline activePipeline;
             if (pipeline != null)
@@ -253,10 +277,6 @@ namespace CarrotBacktesting.NET.Engine
             }
 
             var adjConfig = sessionConfig.Data.Adjust;
-            if (resolver == null && sessionConfig.Data.Mounts.Count > 0)
-            {
-                resolver = sessionConfig.Data.CreateResolver();
-            }
 
             return new BacktestingEngine(
                 activeTimeseries,
@@ -414,8 +434,9 @@ namespace CarrotBacktesting.NET.Engine
                         reg.SetUpdatedMask(_stepUpdatedMasks[i]);
                     }
 
-                    // 5.1.1 跨日检测与日终快照沉淀
-                    if (currentTime.Date != _lastDate)
+                    // 5.1.1 跨日检测与日终快照沉淀（按交易所本地自然日边界切分，兼容跨 UTC 零点夜盘/外盘）
+                    MarketTime exchangeDate = BrokerConfig.ToExchangeDate(currentTime, _exchangeTimeZone);
+                    if (exchangeDate != _lastDate)
                     {
                         if (_lastDate != MarketTime.MinValue && _snapshotProvider != null && i > startIndex)
                         {
@@ -424,7 +445,7 @@ namespace CarrotBacktesting.NET.Engine
                                 tradeDates[prevIndex],
                                 sym => ResolveStepPrice(sym, prevIndex)));
                         }
-                        _lastDate = currentTime.Date;
+                        _lastDate = exchangeDate;
                     }
 
                     // 5.2 时序滑动窗口与预读驱动

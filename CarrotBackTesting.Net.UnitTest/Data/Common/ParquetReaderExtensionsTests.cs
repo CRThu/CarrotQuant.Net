@@ -541,5 +541,40 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 reader.DisposeSync();
             }
         }
+
+        [TestMethod]
+        public async Task ReadTimeColumn_CrossTypes_WithoutSourceTimeZone_NormalizesToUtc()
+        {
+            long unixMs = new DateTimeOffset(2024, 1, 2, 7, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            var data = new List<MultiTypeTimeSample>
+            {
+                new()
+                {
+                    DtCol = new DateTime(2024, 1, 2, 7, 0, 0, DateTimeKind.Utc),
+                    TsCol = unixMs,
+                    StrCol = "2024-01-02T07:00:00Z"
+                }
+            };
+
+            using var ms = new MemoryStream();
+            await ParquetSerializer.SerializeAsync(data, ms);
+            ms.Position = 0;
+
+            var reader = ParquetReaderExtensions.OpenParquetReaderSync(ms);
+            try
+            {
+                using var groupReader = reader.OpenRowGroupReader(0);
+                var schema = reader.Schema;
+
+                MarketTime expectedUtc = new MarketTime(2024, 1, 2, 7, 0, 0);
+                Assert.AreEqual(expectedUtc, groupReader.ReadTimeColumn(schema.FindDataFieldIgnoreCase("DtCol")!, 1, sourceTimeZone: null)[0]);
+                Assert.AreEqual(expectedUtc, groupReader.ReadTimeColumn(schema.FindDataFieldIgnoreCase("TsCol")!, 1, sourceTimeZone: null)[0]);
+                Assert.AreEqual(expectedUtc, groupReader.ReadTimeColumn(schema.FindDataFieldIgnoreCase("StrCol")!, 1, sourceTimeZone: null)[0]);
+            }
+            finally
+            {
+                reader.DisposeSync();
+            }
+        }
     }
 }

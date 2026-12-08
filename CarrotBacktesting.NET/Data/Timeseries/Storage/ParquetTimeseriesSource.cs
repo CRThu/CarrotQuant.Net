@@ -29,9 +29,8 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
-            : base(metadata, resolver, startDate, endDate, timeZone)
+            : base(metadata, resolver, startDate, endDate)
         {
             _requiredFields = DefaultDataColumns.ResolveRequiredFields(
                 requiredFields,
@@ -45,7 +44,7 @@ namespace CarrotBacktesting.NET.Data
             {
                 if (!File.Exists(file)) continue;
 
-                var fileIdx = BuildFileIndex(file, _sourceTimeZone, _requiredFields, _metadata.TableId, symbolSet, dateSet);
+                var fileIdx = BuildFileIndex(file, _requiredFields, _metadata.TableId, symbolSet, dateSet);
                 _fileIndices.Add(fileIdx);
             }
 
@@ -97,7 +96,7 @@ namespace CarrotBacktesting.NET.Data
                         using var groupReader = reader.OpenRowGroupReader(g);
                         int groupRows = (int)groupReader.RowCount;
                         var symData = (ReadOnlyMemory<char>[])ReadColumnFromGroup(groupReader, symField, _requiredFields);
-                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _sourceTimeZone, _requiredFields);
+                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _requiredFields);
                         Array valData = ReadColumnFromGroup(groupReader, targetField, _requiredFields);
 
                         int lastSymCol = -1;
@@ -191,7 +190,7 @@ namespace CarrotBacktesting.NET.Data
                             break;
                         }
 
-                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _sourceTimeZone, _requiredFields);
+                        var dtData = groupReader.ReadTimeColumn(dtField, groupRows, _requiredFields);
                         Array valData = ReadColumnFromGroup(groupReader, targetField, _requiredFields);
 
                         int localStart = Math.Max(0, rangeStart - groupBaseRow);
@@ -230,7 +229,6 @@ namespace CarrotBacktesting.NET.Data
 
         private static ParquetFileIndex BuildFileIndex(
             string filePath,
-            TimeZoneInfo? sourceTimeZone,
             IReadOnlySet<string> requiredFields,
             string? tableId,
             HashSet<string> globalSymbols,
@@ -304,7 +302,7 @@ namespace CarrotBacktesting.NET.Data
                         throw new InvalidDataException($"Required symbol column '{symField.Name}' in '{filePath}' has unexpected CLR type '{symData.GetType().Name}'.");
                     }
 
-                    MarketTime[] dtData = groupReader.ReadTimeColumn(dtField, groupRows, sourceTimeZone, requiredFields);
+                    MarketTime[] dtData = groupReader.ReadTimeColumn(dtField, groupRows, requiredFields);
                     for (int r = 0; r < dtData.Length; r++)
                     {
                         MarketTime dt = dtData[r];

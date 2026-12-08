@@ -75,44 +75,81 @@ namespace CarrotBacktesting.NET.Config
         /// </summary>
         public double MarginRate { get; set; } = 1.0;
 
-        private string _timeZoneId = "UTC";
-        private TimeZoneInfo _timeZone = TimeZoneInfo.Utc;
+        private string? _timeZone;
+        private TimeZoneInfo _resolvedTimeZone = TimeZoneInfo.Utc;
 
         /// <summary>
         /// 交易所清算时区标识（遵循 IANA 标准如 "Asia/Shanghai"、"America/New_York" 或 "UTC"）。
-        /// 默认为 "UTC"。系统自动跨平台自适应解析并缓存 TimeZoneInfo。
+        /// 对应 YAML/JSON 配置中的 timezone 字段；默认为 null（自动继承主时序表 metadata.json["timezone"]，若主表亦未配置则兜底 "UTC"）。
         /// </summary>
-        public string TimeZoneId
-        {
-            get => _timeZoneId;
-            set
-            {
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    _timeZoneId = "UTC";
-                    _timeZone = TimeZoneInfo.Utc;
-                    return;
-                }
-                _timeZoneId = value;
-                // 严格遵循规范第 8 条与第 12 条：若时区无效，显式抛出强类型异常，坚决杜绝静默重置为 UTC
-                _timeZone = TimeZoneInfo.FindSystemTimeZoneById(value);
-            }
-        }
-
-        /// <summary>
-        /// 缓存的时区对象，避免热路径重复查找。
-        /// </summary>
-        [YamlIgnore]
-        [System.Text.Json.Serialization.JsonIgnore]
-        public TimeZoneInfo TimeZone
+        [YamlMember(Alias = "timezone")]
+        [System.Text.Json.Serialization.JsonPropertyName("timezone")]
+        public string? TimeZone
         {
             get => _timeZone;
             set
             {
-                _timeZone = value ?? TimeZoneInfo.Utc;
-                _timeZoneId = _timeZone.Id;
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    _timeZone = null;
+                    _resolvedTimeZone = TimeZoneInfo.Utc;
+                    return;
+                }
+                string trimmed = value.Trim();
+                // 严格遵循规范第 8 条与第 12 条：若时区无效，先校验再原子赋值，坚决杜绝局部脏状态或静默重置为 UTC
+                TimeZoneInfo resolved = TimeZoneInfo.FindSystemTimeZoneById(trimmed);
+                _timeZone = trimmed;
+                _resolvedTimeZone = resolved;
             }
         }
+
+        /// <summary>
+        /// 缓存的已解析时区对象，避免热路径重复查找。未显式配置时默认返回 UTC。
+        /// </summary>
+        [YamlIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public TimeZoneInfo ResolvedTimeZone
+        {
+            get => _resolvedTimeZone;
+            set
+            {
+                if (value == null)
+                {
+                    _resolvedTimeZone = TimeZoneInfo.Utc;
+                    _timeZone = null;
+                    return;
+                }
+                _resolvedTimeZone = value;
+                _timeZone = _resolvedTimeZone.Id;
+            }
+        }
+
+        /// <summary>
+        /// 基于当前配置派生指定时区的新实例（不篡改原配置对象）。
+        /// </summary>
+        internal BrokerConfig WithTimeZone(string timeZone)
+        {
+            var clone = (BrokerConfig)MemberwiseClone();
+            clone.TimeZone = timeZone;
+            return clone;
+        }
+
+        /// <summary>
+        /// 将内部 UTC 时间戳换算为指定交易所时区下的本地自然日（单一事实来源：用于换日撤单、T+N 结算与日终快照对齐）。
+        /// </summary>
+        internal static MarketTime ToExchangeDate(MarketTime time, TimeZoneInfo timeZone)
+        {
+            if (timeZone.Equals(TimeZoneInfo.Utc))
+            {
+                return time.Date;
+            }
+            return time.ToExchangeTime(timeZone).Date;
+        }
+
+        /// <summary>
+        /// 将内部 UTC 时间戳换算为当前配置交易所时区下的本地自然日（用于换日撤单、T+N 结算与日终快照对齐）。
+        /// </summary>
+        internal MarketTime ToExchangeDate(MarketTime time) => ToExchangeDate(time, _resolvedTimeZone);
 
 
         #region 对称 Hook 矩阵 (仅在代码中挂载，YAML 序列化时自动忽略)

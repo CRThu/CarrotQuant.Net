@@ -531,5 +531,48 @@ public class SimulatedExchangeGatewayTests
         Assert.AreEqual(100_000.0, broker.GetCash(), 1e-4);
     }
 
+    [TestMethod]
+    public void RestoreState_ShouldPreserveLastStepExchangeDate_ForCrossDayOrderCancellation()
+    {
+        var symbols = new[] { "sh.600000" };
+        var dates = new[] { (MarketTime)new DateTime(2025, 1, 2), (MarketTime)new DateTime(2025, 1, 3) };
+        var closePrices = new double[,] { { 10.0 }, { 10.0 } };
+        var timeseries = CreateMockTimeseries(symbols, dates, closePrices);
+        var marketData = new MarketDataProvider(timeseries);
+
+        var config = new BrokerConfig
+        {
+            InitialCash = 100_000.0,
+            Slippage = 0.0,
+            FeeRate = 0.0
+        };
+        var gateway = new SimulatedExchangeGateway(config);
+        var broker = new Broker(gateway, config);
+
+        // Day 1: 提交当日有效（Day）限价 9.0 买单
+        gateway.Step(dates[0], marketData, 0, EnginePhase.Close);
+        ((IBrokerEngineDriver)broker).Step(dates[0]);
+
+        var req = new OrderRequest("sh.600000", OrderDirection.Buy, 9.0, 1000m, timeInForce: TimeInForce.Day);
+        long orderId = broker.SubmitOrder(req);
+        Assert.AreEqual(OrderStatus.Submitted, broker.GetOrderStatus(orderId));
+
+        // 抓取快照并恢复到全新网关实例
+        ExchangeSnapshot snap = gateway.SaveState();
+        Assert.AreEqual(dates[0].Date, snap.LastStepExchangeDate);
+
+        var restoredGateway = new SimulatedExchangeGateway(config);
+        var restoredBroker = new Broker(restoredGateway, config);
+        restoredBroker.RestoreState(((ICheckpointable<BrokerSnapshot>)broker).SaveState());
+        restoredGateway.RestoreState(snap);
+
+        // 恢复后在 Day 2 首次 Step，必须识别为跨日并自动撤销 Day 挂单
+        restoredGateway.Step(dates[1], marketData, 1, EnginePhase.Close);
+        ((IBrokerEngineDriver)restoredBroker).Step(dates[1]);
+
+        Assert.AreEqual(OrderStatus.Canceled, restoredBroker.GetOrderStatus(orderId));
+        Assert.AreEqual(0.0, restoredBroker.FrozenCash, 1e-4);
+    }
+
     #endregion
 }

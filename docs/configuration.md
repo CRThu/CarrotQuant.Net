@@ -58,7 +58,7 @@ CarrotQuant.NET 采用纯 YAML 文件驱动引擎生命周期与数据供给，�
 | `check_limit` | `CheckLimit` | `bool` | 否 | `false` | 是否开启涨跌停检查。开启后若挂载了 `OnCheckLimit` Hook 则执行封板拦截。 |
 | `multiplier` | `Multiplier` | `double` | 否 | `1.0` | 默认合约乘数。股票按“股”计算为 `1.0`，期货按“手”计算填一手规格（如螺纹钢填 `10.0`）。 |
 | `margin_rate` | `MarginRate` | `double` | 否 | `1.0` | 默认保证金率。股票全额现货为 `1.0`，期货按杠杆率填写（如 10 倍杠杆填 `0.1`）。 |
-| `time_zone_id` | `TimeZoneId` | `string` | 否 | `"UTC"` | 交易所清算时区标识（遵循 IANA 标准如 `"Asia/Shanghai"`、`"America/New_York"` 或 `"UTC"`）。用于确定交易所本地自然日 00:00:00 换日与 T+N 持仓划转时刻。 |
+| `timezone` | `TimeZone` | `string?` | 否 | `null`（自动继承主表时区，兜底 `"UTC"`） | 交易所清算时区标识（遵循 IANA 标准如 `"Asia/Shanghai"`、`"America/New_York"` 或 `"UTC"`）。用于确定交易所本地自然日 00:00:00 换日、挂单日切撤单与 T+N 持仓划转时刻；为 `null` 时自动继承主时序表 `metadata.json["timezone"]`（若主表亦未配置则兜底 UTC），显式配置则优先生效。 |
 
 ### 3. `data` 数据层统一配置 (`DataConfig`)
 
@@ -78,7 +78,6 @@ CarrotQuant.NET 采用纯 YAML 文件驱动引擎生命周期与数据供给，�
 | :--- | :--- | :--- | :---: | :--- | :--- |
 | `table_id` | `TableId` | `string` | 是 | - | 时序表唯一标识符，格式：`{market}.{category}.[sub/freq/adj].{source}`（如 `"ashare.kline.1d.raw.baostock"`）。 |
 | `fields` | `Fields` | `List<string>?` | 否 | `null` | 需要加载的字段名列表（如 `["open", "high", "low", "close", "volume"]`）。若缺省或为 `null`，则加载表内包含的全部字段。 |
-| `time_zone` | `TimeZone` | `string?` | 否 | `null` | 数据源时间戳时区标识符（遵循 IANA 标准如 `"Asia/Shanghai"`、`"America/New_York"` 或 `"UTC"`）。若数据源时间戳为无时区本地时间，将根据此时区转换为全局单调的 UTC 时间戳；若缺省或为 null，则视为 UTC 时间。 |
 | `required_fields` | `RequiredFields` | `List<string>?` | 否 | `null` | 非空必填字段清单。未配置时采用时序默认核心列 `["symbol", "datetime", "timestamp", "date", "open", "high", "low", "close"]`；显式配置时直接覆盖默认列表（`[]` 表示全表允许 NULL，`["*"]` 表示全表禁 NULL）；其余列遇到 NULL 自动转为 `NaN` / 哨兵值。 |
 
 > [!NOTE]
@@ -92,7 +91,6 @@ CarrotQuant.NET 采用纯 YAML 文件驱动引擎生命周期与数据供给，�
 | :--- | :--- | :--- | :---: | :--- | :--- |
 | `name` | `Name` | `string` | 是 | - | 事件流在引擎上下文事件注册表 (`IEventRegistry`) 中的别名，策略通过 `context.Events.GetTable(name)` 或 `context.Events[name]` 依据此名称获取。 |
 | `table_id` | `TableId` | `string` | 是 | - | 事件流物理存储表的唯一标识符（如 `"ashare.adj_factor.baostock"`）。 |
-| `time_zone` | `TimeZone` | `string?` | 否 | `null` | 事件数据源时间戳时区标识符（遵循 IANA 标准如 `"Asia/Shanghai"`、`"UTC"`）。 |
 | `required_fields` | `RequiredFields` | `List<string>?` | 否 | `null` | 非空必填字段清单。未配置时默认 `["symbol", "datetime", "timestamp", "date"]`；其余业务列（如 `day1_change_rate`, `sell_amount`）遇到 NULL 自动安全映射为 `""` / `NaN`。 |
 
 #### 3.3 `fields` 标的静态维表配置 (`FieldTableConfig`)

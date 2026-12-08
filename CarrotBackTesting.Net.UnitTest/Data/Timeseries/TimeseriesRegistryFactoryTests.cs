@@ -137,5 +137,76 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
+
+        [TestMethod]
+        public void TimeseriesAndEvents_TimestampPriority_And_LiteralUtcDefault_ShouldWork()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"tz_fallback_{Guid.NewGuid():N}");
+            try
+            {
+                // 1. 同时存在 timestamp(UTC ms) 与 datetime 时，必须绝对优先读取 timestamp，且 metadata.json["timezone"] 不扣减输入时间
+                string tsWithEpochDir = Path.Combine(tempDir, "ashare.kline.epoch");
+                Directory.CreateDirectory(tsWithEpochDir);
+                File.WriteAllText(Path.Combine(tsWithEpochDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.kline.epoch",
+                  "category": "timeseries",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "symbol",
+                  "timezone": "Asia/Shanghai",
+                  "schema": { "symbol": "String", "datetime": "String", "timestamp": "Int64", "close": "Float64" }
+                }
+                """);
+                long utcMs = new DateTimeOffset(2025, 1, 2, 1, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+                File.WriteAllText(Path.Combine(tsWithEpochDir, "sh.600000.csv"), $"datetime,timestamp,close\n2025-01-02 09:30:00,{utcMs},10.0\n");
+
+                // 2. 仅存在无时区 datetime 文本时：一律按字面/UTC 解析（不被 metadata.json["timezone"] 自动扣减）
+                string tsNaiveDir = Path.Combine(tempDir, "ashare.kline.1m");
+                Directory.CreateDirectory(tsNaiveDir);
+                File.WriteAllText(Path.Combine(tsNaiveDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.kline.1m",
+                  "category": "timeseries",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "symbol",
+                  "timezone": "Asia/Shanghai",
+                  "schema": { "symbol": "String", "datetime": "String", "close": "Float64" }
+                }
+                """);
+                File.WriteAllText(Path.Combine(tsNaiveDir, "sh.600000.csv"), "datetime,close\n2025-01-02 09:30:00,10.0\n");
+
+                string evNaiveDir = Path.Combine(tempDir, "ashare.events");
+                Directory.CreateDirectory(evNaiveDir);
+                File.WriteAllText(Path.Combine(evNaiveDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.events",
+                  "category": "event",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "none",
+                  "timezone": "Asia/Shanghai",
+                  "schema": { "symbol": "String", "datetime": "String", "factor": "Float64" }
+                }
+                """);
+                File.WriteAllText(Path.Combine(evNaiveDir, "data.csv"), "symbol,datetime,factor\nsh.600000,2025-01-02 01:00:00,2.0\n");
+
+                var resolver = new StorageResolver(tempDir);
+
+                using var tsEpoch = TimeseriesRegistryFactory.Create(resolver, new TimeseriesConfig { TableId = "ashare.kline.epoch", Primary = true });
+                Assert.AreEqual(new MarketTime(2025, 1, 2, 1, 30, 0), tsEpoch.Primary.Metadata.TradeDates[0]);
+
+                using var tsLiteral = TimeseriesRegistryFactory.Create(resolver, new TimeseriesConfig { TableId = "ashare.kline.1m", Primary = true });
+                Assert.AreEqual(new MarketTime(2025, 1, 2, 9, 30, 0), tsLiteral.Primary.Metadata.TradeDates[0]);
+
+                var evLiteral = EventRegistryFactory.Create(resolver, new[] { new EventStreamConfig { Name = "ev", TableId = "ashare.events" } });
+                Assert.AreEqual(new MarketTime(2025, 1, 2), evLiteral["ev"].Dates.First());
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }

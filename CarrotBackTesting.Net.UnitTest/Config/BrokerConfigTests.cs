@@ -26,8 +26,8 @@ namespace CarrotBackTesting.Net.UnitTest.Config
             Assert.AreEqual(1.0, config.Multiplier);
             Assert.AreEqual(1.0, config.MarginRate);
             Assert.AreEqual(TimeInForce.Day, config.DefaultTimeInForce);
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
+            Assert.IsNull(config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
             Assert.IsNull(config.OnCheckVolume);
             Assert.IsNull(config.OnGetSettleDays);
             Assert.IsNull(config.OnGetMultiplier);
@@ -38,61 +38,77 @@ namespace CarrotBackTesting.Net.UnitTest.Config
         }
 
         [TestMethod]
-        public void BrokerConfig_TimeZone_PropertyAndId_RoundTripAndFallback()
+        public void BrokerConfig_TimeZone_PropertyAndResolved_RoundTripAndFallback()
         {
             var config = new BrokerConfig();
 
-            // 1. 显式给 TimeZone 属性赋值有效时区
+            // 1. 显式给 ResolvedTimeZone 属性赋值有效时区
             var shanghai = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
-            config.TimeZone = shanghai;
-            Assert.AreEqual("Asia/Shanghai", config.TimeZoneId);
-            Assert.AreEqual(shanghai, config.TimeZone);
+            config.ResolvedTimeZone = shanghai;
+            Assert.AreEqual("Asia/Shanghai", config.TimeZone);
+            Assert.AreEqual(shanghai, config.ResolvedTimeZone);
 
-            // 2. 给 TimeZone 属性赋 null，自动安全回退为 UTC
+            // 2. 给 ResolvedTimeZone 属性赋 null，重置为未指定（TimeZone 为 null，ResolvedTimeZone 兜底 UTC）
+            config.ResolvedTimeZone = null!;
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
+            Assert.IsNull(config.TimeZone);
+
+            // 3. 显式给 TimeZone 赋值
+            config.TimeZone = "UTC";
+            Assert.AreEqual("UTC", config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
+        }
+
+        [TestMethod]
+        public void BrokerConfig_TimeZone_NullOrWhitespace_ResetsToUtc()
+        {
+            var config = new BrokerConfig();
+            config.ResolvedTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
+
+            // 空字符串重置为未指定（ResolvedTimeZone 兜底 UTC）
+            config.TimeZone = "";
+            Assert.IsNull(config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
+
+            // 纯空白字符重置为未指定（ResolvedTimeZone 兜底 UTC）
+            config.ResolvedTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
+            config.TimeZone = "   ";
+            Assert.IsNull(config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
+
+            // null 重置为未指定（ResolvedTimeZone 兜底 UTC）
+            config.ResolvedTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
             config.TimeZone = null!;
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
-            Assert.AreEqual(TimeZoneInfo.Utc.Id, config.TimeZoneId);
-
-            // 3. 显式给 TimeZoneId 赋值
-            config.TimeZoneId = "UTC";
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
+            Assert.IsNull(config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
         }
 
         [TestMethod]
-        public void BrokerConfig_TimeZoneId_NullOrWhitespace_ResetsToUtc()
+        public void BrokerConfig_TimeZone_InvalidId_ThrowsTimeZoneNotFoundException()
         {
-            var config = new BrokerConfig();
-            config.TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
+            var shanghai = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
+            var config = new BrokerConfig { TimeZone = "Asia/Shanghai" };
 
-            // 空字符串重置为 UTC
-            config.TimeZoneId = "";
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
-
-            // 纯空白字符重置为 UTC
-            config.TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
-            config.TimeZoneId = "   ";
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
-
-            // null 重置为 UTC
-            config.TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai");
-            config.TimeZoneId = null!;
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
-        }
-
-        [TestMethod]
-        public void BrokerConfig_TimeZoneId_InvalidId_ThrowsTimeZoneNotFoundException()
-        {
-            var config = new BrokerConfig();
-
-            // 依据红线规范第 8 条与第 12 条：非法时区必须显式抛出强类型异常
+            // 依据红线规范第 8 条与第 12 条：非法时区必须显式抛出强类型异常，且保持原状态原子不变
             Assert.ThrowsException<TimeZoneNotFoundException>(() =>
             {
-                config.TimeZoneId = "NonExistent_Invalid_TimeZone_XYZ_12345";
+                config.TimeZone = "NonExistent_Invalid_TimeZone_XYZ_12345";
             });
+            Assert.AreEqual("Asia/Shanghai", config.TimeZone);
+            Assert.AreEqual(shanghai, config.ResolvedTimeZone);
+        }
+
+        [TestMethod]
+        public void BrokerConfig_Yaml_TimezoneAlias_ShouldDeserializeCorrectly()
+        {
+            const string yaml = """
+                broker:
+                  timezone: "America/New_York"
+                """;
+            var session = YamlSerializer.Deserialize<SessionConfig>(yaml);
+            Assert.IsNotNull(session);
+            Assert.AreEqual("America/New_York", session.Broker.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.FindSystemTimeZoneById("America/New_York"), session.Broker.ResolvedTimeZone);
         }
 
         [TestMethod]

@@ -95,10 +95,11 @@ namespace CarrotBacktesting.NET.Data
                         continue;
                     }
 
+                    var subMeta = resolver.GetMetadata(cfg.TableId);
                     var subRequired = cfg.RequiredFields != null
                         ? new HashSet<string>(cfg.RequiredFields, StringComparer.OrdinalIgnoreCase)
                         : null;
-                    var subSource = TimeseriesSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, cfg.TimeZone, subRequired);
+                    var subSource = TimeseriesSourceFactory.Create(subMeta, resolver, startDate, endDate, subRequired);
 
                     // 计算当前子表在主表各时间步的有效行索引映射
                     int[] subRowMap = TimeseriesTimelineRouter.BuildAsOfMap(

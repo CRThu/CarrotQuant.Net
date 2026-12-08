@@ -578,8 +578,8 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
             Assert.IsFalse(config.CheckLimit);
             Assert.AreEqual(1.0, config.Multiplier);
             Assert.AreEqual(1.0, config.MarginRate);
-            Assert.AreEqual("UTC", config.TimeZoneId);
-            Assert.AreEqual(TimeZoneInfo.Utc, config.TimeZone);
+            Assert.IsNull(config.TimeZone);
+            Assert.AreEqual(TimeZoneInfo.Utc, config.ResolvedTimeZone);
         }
 
         [TestMethod]
@@ -609,10 +609,10 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
         }
 
         [TestMethod]
-        public void BrokerConfig_InvalidTimeZoneId_ShouldThrowTimeZoneNotFoundException()
+        public void BrokerConfig_InvalidTimeZone_ShouldThrowTimeZoneNotFoundException()
         {
             var config = new BrokerConfig();
-            Assert.ThrowsException<TimeZoneNotFoundException>(() => config.TimeZoneId = "Invalid/Non_Existent_Zone");
+            Assert.ThrowsException<TimeZoneNotFoundException>(() => config.TimeZone = "Invalid/Non_Existent_Zone");
         }
 
         [TestMethod]
@@ -623,7 +623,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
             {
                 InitialCash = 100_000.0,
                 SettleDays = 1,
-                TimeZoneId = "Asia/Shanghai"
+                TimeZone = "Asia/Shanghai"
             };
             var broker = CreateBroker(config);
 
@@ -642,13 +642,67 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
         }
 
         [TestMethod]
+        public void CrossUtcMidnight_SameExchangeDay_ShouldNotCancelDayOrderOrUnlockTPlusOne()
+        {
+            var config = new BrokerConfig
+            {
+                InitialCash = 100_000.0,
+                SettleDays = 1,
+                TimeZone = "Asia/Shanghai"
+            };
+            var gateway = new SimulatedExchangeGateway(config);
+            var broker = new Broker(gateway, config);
+            var dates = new[]
+            {
+                new MarketTime(2025, 1, 1, 23, 30, 0), // 2025-01-02 07:30 +08:00
+                new MarketTime(2025, 1, 2, 1, 30, 0),  // 2025-01-02 09:30 +08:00 (跨 UTC 零点，同北京日)
+                new MarketTime(2025, 1, 3, 1, 30, 0),  // 2025-01-03 09:30 +08:00 (跨北京零点)
+            };
+            var meta = new DynamicMarketMetadata(new[] { "sh.600000" }, dates);
+            var mockTable = new MockTimeseriesTable(meta);
+            var priceMatrix = new ChunkMatrix2D<double>(1, 4, 3);
+            for (int r = 0; r < 3; r++) priceMatrix[r, 0] = 10.0;
+            mockTable.SetMatrix("open", priceMatrix.AsReadOnly());
+            mockTable.SetMatrix("high", priceMatrix.AsReadOnly());
+            mockTable.SetMatrix("low", priceMatrix.AsReadOnly());
+            mockTable.SetMatrix("close", priceMatrix.AsReadOnly());
+            using var ts = new TimeseriesRegistry(mockTable);
+            var md = new MarketDataProvider(ts, new AdjustmentConfig { Mode = AdjustmentMode.None });
+
+            var driver = (IBrokerEngineDriver)broker;
+
+            // Step 1: 2025-01-01 23:30:00 UTC = 2025-01-02 07:30:00 +08:00 (模拟引擎真实顺序：先 PreMarketStep 后 gateway.Step)
+            driver.PreMarketStep(dates[0]);
+            gateway.Step(dates[0], md, 0, EnginePhase.Close);
+            broker.Step(dates[0]);
+            broker.ExecuteOrder(new OrderRequest("sh.600000", OrderDirection.Buy, OrderType.Market, 10.0, 100m), 10.0, null);
+            long dayOrderId = broker.SubmitOrder(new OrderRequest("sh.600000", OrderDirection.Buy, OrderType.Limit, 5.0, 100m, TimeInForce: TimeInForce.Day));
+            Assert.AreEqual(0m, broker.GetAvailablePosition("sh.600000"));
+            Assert.AreEqual(OrderStatus.Submitted, broker.GetOrderStatus(dayOrderId));
+
+            // Step 2: 2025-01-02 01:30:00 UTC = 2025-01-02 09:30:00 +08:00 (已跨 UTC 零点，但仍在北京时间 2025-01-02 同一交易日)
+            driver.PreMarketStep(dates[1]);
+            gateway.Step(dates[1], md, 1, EnginePhase.Close);
+            broker.Step(dates[1]);
+            Assert.AreEqual(0m, broker.GetAvailablePosition("sh.600000"), "跨 UTC 零点但未跨交易所本地零点时，T+1 不得提前解锁");
+            Assert.AreNotEqual(OrderStatus.Canceled, broker.GetOrderStatus(dayOrderId), "跨 UTC 零点但未跨交易所本地零点时，Day 挂单不得被提前撤销");
+
+            // Step 3: 2025-01-03 01:30:00 UTC = 2025-01-03 09:30:00 +08:00 (真正跨过北京时间 2025-01-03 零点)
+            driver.PreMarketStep(dates[2]);
+            gateway.Step(dates[2], md, 2, EnginePhase.Close);
+            broker.Step(dates[2]);
+            Assert.AreEqual(100m, broker.GetAvailablePosition("sh.600000"), "跨过交易所本地零点后，T+1 应准时解锁");
+            Assert.AreEqual(OrderStatus.Canceled, broker.GetOrderStatus(dayOrderId), "跨过交易所本地零点后，Day 挂单应准时撤销");
+        }
+
+        [TestMethod]
         public void MinuteLevel_TPlusOne_ShouldUnlockSharesOnNextDayMorning()
         {
             var broker = CreateBroker(new BrokerConfig
             {
                 SettleDays = 1,
                 AllowShort = false,
-                TimeZoneId = "Asia/Shanghai"
+                TimeZone = "Asia/Shanghai"
             });
             // Day 1 14:55:00 买入 100 股
             broker.Step(new DateTime(2025, 1, 2, 14, 55, 0));
@@ -1431,7 +1485,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
             {
                 InitialCash = 100_000.0,
                 SettleDays = 1,
-                TimeZone = nyZone,
+                ResolvedTimeZone = nyZone,
                 FeeRate = 0.0,
                 Slippage = 0.0
             };

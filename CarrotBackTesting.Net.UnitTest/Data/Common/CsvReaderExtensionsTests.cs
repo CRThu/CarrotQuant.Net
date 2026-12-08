@@ -88,17 +88,17 @@ namespace CarrotBackTesting.Net.UnitTest.Data
         }
 
         [TestMethod]
-        public void ParseTime_DualColumns_PrefersDateTimeWithTimestampFallback()
+        public void ParseTime_DualColumns_PrefersTimestampWithDateTimeFallback()
         {
-            string csv = "datetime,timestamp\n2024-01-02,1704240000000\n,1704153600000\n";
+            string csv = "datetime,timestamp\n2024-01-02,1704240000000\n2024-01-02,\n";
             using var reader = CreateReader(csv);
 
-            // Row 1: Both exist, datetime takes precedence
+            // Row 1: Both exist, timestamp (2024-01-03 00:00:00 UTC) takes precedence over datetime
             Assert.IsTrue(reader.Read());
             MarketTime dt1 = reader.ParseTime(0, 1);
-            Assert.AreEqual(new MarketTime(2024, 1, 2), dt1);
+            Assert.AreEqual(new MarketTime(2024, 1, 3), dt1);
 
-            // Row 2: datetime is empty, falls back to timestamp
+            // Row 2: timestamp is empty, falls back to datetime (2024-01-02)
             Assert.IsTrue(reader.Read());
             MarketTime dt2 = reader.ParseTime(0, 1);
             Assert.AreEqual(new MarketTime(2024, 1, 2), dt2);

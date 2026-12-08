@@ -24,6 +24,7 @@ public sealed class SimulatedExchangeGateway : ISimulatedExchange, ICheckpointab
     private readonly object _syncLock = new();
 
     private MarketTime _currentTime = MarketTime.MinValue;
+    private MarketTime _lastStepExchangeDate = MarketTime.MinValue;
     private int _currentIndex = -1;
 
     private IMarketDataProvider? _marketData;
@@ -198,7 +199,10 @@ public sealed class SimulatedExchangeGateway : ISimulatedExchange, ICheckpointab
         lock (_syncLock)
         {
             CurrentPhase = phase;
-            bool isNewDay = _currentTime != MarketTime.MinValue && currentTime.Date != _currentTime.Date;
+            // 使用独立于 SetCurrentTime 的 _lastStepExchangeDate 判定跨日，避免 PreMarketStep 提前覆盖 _currentTime 导致漏撤 Day 挂单
+            MarketTime currentExchangeDate = _config.ToExchangeDate(currentTime);
+            bool isNewDay = _lastStepExchangeDate != MarketTime.MinValue && currentExchangeDate != _lastStepExchangeDate;
+            _lastStepExchangeDate = currentExchangeDate;
             _currentTime = currentTime;
             _currentIndex = currentIndex;
 
@@ -621,7 +625,7 @@ public sealed class SimulatedExchangeGateway : ISimulatedExchange, ICheckpointab
                     ord.FilledQuantity
                 ));
             }
-            return new ExchangeSnapshot(prices, orders);
+            return new ExchangeSnapshot(prices, orders, _lastStepExchangeDate);
         }
     }
 
@@ -634,6 +638,7 @@ public sealed class SimulatedExchangeGateway : ISimulatedExchange, ICheckpointab
 
         lock (_syncLock)
         {
+            _lastStepExchangeDate = snapshot.LastStepExchangeDate;
             _snapshots.Clear();
             foreach (var kvp in snapshot.MarketPrices)
             {

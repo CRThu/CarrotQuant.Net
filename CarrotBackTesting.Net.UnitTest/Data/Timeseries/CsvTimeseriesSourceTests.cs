@@ -38,12 +38,13 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 if (!File.Exists(csvFile)) continue;
 
                 using var csvReader = CsvDataReader.Create(csvFile);
-                int dateCol = csvReader.GetOrdinal("datetime");
+                int dtCol = csvReader.FindColumn(new[] { "datetime" });
+                int tsCol = csvReader.FindColumn(new[] { "timestamp" });
                 int closeCol = csvReader.GetOrdinal("close");
 
                 while (csvReader.Read())
                 {
-                    MarketTime date = csvReader.ParseTime(dateCol);
+                    MarketTime date = csvReader.ParseTime(dtCol, tsCol);
                     double close = csvReader.GetDouble(closeCol);
                     if (date != MarketTime.MinValue)
                     {
@@ -238,57 +239,6 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                 });
                 StringAssert.Contains(ex.Message, "不支持 partition");
                 StringAssert.Contains(ex.Message, "Parquet");
-            }
-            finally
-            {
-                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-            }
-        }
-
-        [TestMethod]
-        public void CsvTimeseriesSource_WithTimeZone_ShouldNormalizeDatesToUtc()
-        {
-            string tempDir = Path.Combine(Path.GetTempPath(), "carrot_test_tz_" + Guid.NewGuid().ToString("N"));
-            try
-            {
-                string tableId = "tz_test_table";
-                string tableDir = Path.Combine(tempDir, tableId);
-                Directory.CreateDirectory(tableDir);
-
-                // 写入带具体分钟的本地时间 CSV (如北京时间 09:30:00 与 10:00:00)
-                string csvContent = "symbol,datetime,close\n" +
-                                    "sh.600000,2025-01-02 09:30:00,10.0\n" +
-                                    "sh.600000,2025-01-02 10:00:00,11.0\n";
-                File.WriteAllText(Path.Combine(tableDir, "sh.600000.csv"), csvContent);
-
-                // 1. 指定 Asia/Shanghai (+8) 时区加载
-                using var sourceAsia = (TimeseriesSourceBase)TimeseriesSourceFactory.Create(tempDir, tableId, timeZone: "Asia/Shanghai");
-                Assert.IsNotNull(sourceAsia.SourceTimeZone);
-                Assert.AreEqual(2, sourceAsia.TradeDates.Count);
-
-                // 北京时间 09:30:00 对应 UTC 01:30:00
-                MarketTime expectedUtc1 = new MarketTime(2025, 1, 2, 1, 30, 0);
-                MarketTime expectedUtc2 = new MarketTime(2025, 1, 2, 2, 0, 0);
-                Assert.AreEqual(expectedUtc1, sourceAsia.TradeDates[0]);
-                Assert.AreEqual(expectedUtc2, sourceAsia.TradeDates[1]);
-                Assert.AreEqual(DateTimeKind.Utc, sourceAsia.TradeDates[0].ToUtcDateTime().Kind);
-
-                // 2. 验证 ReadSymbolSeries 能够正常按 UTC 索引读取
-                double[] dest = new double[2];
-                sourceAsia.ReadSymbolSeries("sh.600000", "close", 0, 2, dest);
-                Assert.AreEqual(10.0, dest[0]);
-                Assert.AreEqual(11.0, dest[1]);
-
-                // 3. 验证 factory 工厂与 TimeseriesConfig.TimeZone 集成
-                var tsConfig = new CarrotBacktesting.NET.Config.TimeseriesConfig
-                {
-                    TableId = tableId,
-                    TimeZone = "America/New_York"
-                };
-                var registry = TimeseriesRegistryFactory.Create(new StorageResolver(tempDir), tsConfig);
-                // 纽约时间 09:30:00 EST (UTC-5) 对应 UTC 14:30:00
-                DateTime expectedNyUtc = new DateTime(2025, 1, 2, 14, 30, 0, DateTimeKind.Utc);
-                Assert.AreEqual(expectedNyUtc, registry.Primary.Metadata.TradeDates[0]);
             }
             finally
             {
@@ -646,6 +596,43 @@ namespace CarrotBackTesting.Net.UnitTest.Data
                     source.ReadSymbolSeries("sh.600000", "close", 0, 1, dest);
                 });
                 StringAssert.Contains(ex.Message, "存在冲突的重复记录");
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [TestMethod]
+        public void CsvTimeseriesSource_DualTimeColumns_TimestampFallbackToDateTime()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "test_csv_dual_time_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                string tableId = "csv_dual_time";
+                string tableDir = Path.Combine(tempDir, tableId);
+                Directory.CreateDirectory(tableDir);
+
+                // 第一行 timestamp 有效（优先采用 01:00:00）；第二行 timestamp 缺失，安全回退到 datetime (2025-01-03 00:00:00)
+                long ts1 = new DateTimeOffset(2025, 1, 2, 1, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+                string csvContent = $"""
+                datetime,timestamp,close
+                2025-01-02 00:00:00,{ts1},10.5
+                2025-01-03 00:00:00,,11.0
+                """;
+                File.WriteAllText(Path.Combine(tableDir, "sh.600000.csv"), csvContent);
+
+                using var source = TimeseriesSourceFactory.Create(tempDir, tableId);
+                Assert.AreEqual(2, source.TradeDates.Count);
+                Assert.AreEqual((MarketTime)new DateTime(2025, 1, 2, 1, 0, 0, DateTimeKind.Utc), source.TradeDates[0]);
+                Assert.AreEqual((MarketTime)new DateTime(2025, 1, 3, 0, 0, 0, DateTimeKind.Utc), source.TradeDates[1]);
+
+                double[] dest = new double[2];
+                source.ReadSymbolSeries("sh.600000", "close", 0, 2, dest);
+                Assert.AreEqual(10.5, dest[0], 1e-6);
+                Assert.AreEqual(11.0, dest[1], 1e-6);
             }
             finally
             {

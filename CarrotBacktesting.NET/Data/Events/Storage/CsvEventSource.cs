@@ -48,12 +48,16 @@ namespace CarrotBacktesting.NET.Data
 
                 using var reader = CsvDataReader.Create(filePath);
                 int symIdx = reader.FindColumn(DefaultDataColumns.SymbolCandidates);
-                int dtIdx = reader.FindColumn(DefaultDataColumns.TimeCandidates);
+                // 分别定位 datetime/date 列与 timestamp 列，确保双列共存且 timestamp 局部缺失时可安全回退至 datetime/date
+                int dtIdx = reader.FindColumn(DefaultDataColumns.DateTime, DefaultDataColumns.Date);
                 int tsIdx = reader.FindColumn(DefaultDataColumns.Timestamp);
                 var valueColIndices = valueColumns.Select(v => reader.FindColumn(v)).ToArray();
 
                 bool symbolRequired = symIdx >= 0 && !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Symbol, effectiveRequiredFields);
-                bool dateRequired = dtIdx >= 0 && !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, effectiveRequiredFields);
+                bool timeRequired = (tsIdx >= 0 || dtIdx >= 0) &&
+                    (!DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Timestamp, effectiveRequiredFields) ||
+                     !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, effectiveRequiredFields) ||
+                     !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Date, effectiveRequiredFields));
                 int rowIdx = 0;
                 while (reader.Read())
                 {
@@ -64,11 +68,11 @@ namespace CarrotBacktesting.NET.Data
                     }
                     string symbol = !symIsNull ? reader.GetString(symIdx) : "";
 
-                    if (dateRequired && (reader.IsDBNull(dtIdx) || reader.GetFieldSpan(dtIdx).IsWhiteSpace()))
-                    {
-                        throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, DefaultDataColumns.DateTime, rowIdx);
-                    }
                     MarketTime date = reader.ParseTime(dtIdx, tsIdx);
+                    if (date == MarketTime.MinValue && timeRequired)
+                    {
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(filePath, tsIdx >= 0 ? DefaultDataColumns.Timestamp : DefaultDataColumns.DateTime, rowIdx);
+                    }
 
                     var values = new string[valueColumns.Count];
                     for (int i = 0; i < valueColumns.Count; i++)

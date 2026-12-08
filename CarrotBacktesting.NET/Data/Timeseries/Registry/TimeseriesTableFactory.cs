@@ -68,10 +68,12 @@ namespace CarrotBacktesting.NET.Data
             ArgumentNullException.ThrowIfNull(config);
             ArgumentException.ThrowIfNullOrWhiteSpace(config.TableId);
 
+            var metadata = resolver.GetMetadata(config.TableId);
+
             var requiredFields = config.RequiredFields != null
                 ? new HashSet<string>(config.RequiredFields, StringComparer.OrdinalIgnoreCase)
                 : null;
-            var source = TimeseriesSourceFactory.Create(resolver, config.TableId, startDate, endDate, config.TimeZone, requiredFields);
+            var source = TimeseriesSourceFactory.Create(metadata, resolver, startDate, endDate, requiredFields);
             var options = globalCache?.ToCacheOptions(isLive) ?? TimeseriesCacheOptions.Default;
             string cacheKey = BuildRangeScopedTableKey(config.TableId, startDate, endDate);
 

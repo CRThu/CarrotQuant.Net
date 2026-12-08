@@ -37,12 +37,14 @@ namespace CarrotBacktesting.NET.Data
                     continue;
                 }
 
+                var metadata = resolver.GetMetadata(cfg.TableId);
+
                 string tableName = !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name : cfg.TableId;
                 var requiredFields = cfg.RequiredFields != null
                     ? new HashSet<string>(cfg.RequiredFields, StringComparer.OrdinalIgnoreCase)
                     : null;
 
-                var table = EventSourceFactory.Create(resolver, cfg.TableId, startDate, endDate, requiredFields);
+                var table = EventSourceFactory.Create(metadata, resolver, startDate, endDate, requiredFields);
                 registry.Register(tableName, table);
             }
 

@@ -601,7 +601,7 @@ internal sealed class AccountLedger : ICheckpointable<AccountLedgerSnapshot>
             double initialNotional = (double)closeQty * pos.AverageCost * multiplier;
             double returnRate = initialNotional > 0.0 ? closeRealizedPnL / initialNotional : 0.0;
             MarketTime entryTime = pos.OpenTime != MarketTime.MinValue ? pos.OpenTime : report.Time;
-            int holdingDays = (report.Time.Date - entryTime.Date).Days;
+            int holdingDays = (_config.ToExchangeDate(report.Time) - _config.ToExchangeDate(entryTime)).Days;
             int holdingSteps = holdingDays > 0 ? holdingDays : Math.Max(1, (int)(report.Time - entryTime).TotalMinutes);
 
             closedTrade = new Trade(

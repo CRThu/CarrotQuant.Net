@@ -100,20 +100,20 @@ namespace CarrotBacktesting.NET.Data
         }
 
         /// <summary>
-        /// 联合解析当前行的时间戳，返回 <see cref="MarketTime"/>。
+        /// 联合解析当前行的时间戳（优先读取权威 <c>timestamp</c> 列，缺失时回退至 <c>datetime</c> 列），返回 <see cref="MarketTime"/>。
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MarketTime ParseTime(this CsvDataReader reader, int dtIdx, int tsIdx, TimeZoneInfo? sourceTimeZone = null)
         {
-            if (dtIdx >= 0)
-            {
-                MarketTime mt = reader.ParseTime(dtIdx, sourceTimeZone);
-                if (mt != MarketTime.MinValue) return mt;
-            }
-
             if (tsIdx >= 0)
             {
-                return reader.ParseTime(tsIdx, sourceTimeZone);
+                MarketTime ts = reader.ParseTime(tsIdx, sourceTimeZone);
+                if (ts != MarketTime.MinValue) return ts;
+            }
+
+            if (dtIdx >= 0)
+            {
+                return reader.ParseTime(dtIdx, sourceTimeZone);
             }
 
             return MarketTime.MinValue;

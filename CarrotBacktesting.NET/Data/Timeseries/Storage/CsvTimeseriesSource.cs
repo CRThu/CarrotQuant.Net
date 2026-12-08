@@ -23,9 +23,8 @@ namespace CarrotBacktesting.NET.Data
             IStorageResolver resolver,
             MarketTime? startDate = null,
             MarketTime? endDate = null,
-            string? timeZone = null,
             IReadOnlySet<string>? requiredFields = null)
-            : base(metadata, resolver, startDate, endDate, timeZone)
+            : base(metadata, resolver, startDate, endDate)
         {
             _requiredFields = DefaultDataColumns.ResolveRequiredFields(
                 requiredFields,
@@ -50,22 +49,32 @@ namespace CarrotBacktesting.NET.Data
                 symbolSet.Add(sym);
 
                 using var reader = CsvDataReader.Create(file);
-                int dateColIdx = reader.FindColumn(DefaultDataColumns.TimeCandidates);
+                // 分别定位 datetime/date 列与 timestamp 列，确保双列共存且 timestamp 局部缺失时可安全回退至 datetime/date
+                int dtIdx = reader.FindColumn(DefaultDataColumns.DateTime, DefaultDataColumns.Date);
+                int tsIdx = reader.FindColumn(DefaultDataColumns.Timestamp);
 
-                if (dateColIdx == -1)
+                if (tsIdx == -1 && dtIdx == -1)
                 {
                     throw new InvalidOperationException($"Required datetime column not found in {file}");
                 }
 
-                bool dateRequired = !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, _requiredFields);
+                bool dateRequired =
+                    !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Timestamp, _requiredFields) ||
+                    !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.DateTime, _requiredFields) ||
+                    !DefaultDataColumns.IsNullAllowed(DefaultDataColumns.Date, _requiredFields);
                 int rowIdx = 0;
                 while (reader.Read())
                 {
-                    if (dateRequired && (reader.IsDBNull(dateColIdx) || reader.GetFieldSpan(dateColIdx).IsWhiteSpace()))
+                    bool tsNull = tsIdx < 0 || reader.IsDBNull(tsIdx) || reader.GetFieldSpan(tsIdx).IsWhiteSpace();
+                    bool dtNull = dtIdx < 0 || reader.IsDBNull(dtIdx) || reader.GetFieldSpan(dtIdx).IsWhiteSpace();
+                    if (dateRequired && tsNull && dtNull)
                     {
-                        throw DefaultDataColumns.CreateRequiredCsvNullException(file, DefaultDataColumns.DateTime, rowIdx);
+                        throw DefaultDataColumns.CreateRequiredCsvNullException(
+                            file,
+                            tsIdx >= 0 ? DefaultDataColumns.Timestamp : DefaultDataColumns.DateTime,
+                            rowIdx);
                     }
-                    MarketTime dt = reader.ParseTime(dateColIdx, _sourceTimeZone);
+                    MarketTime dt = reader.ParseTime(dtIdx, tsIdx);
                     if (dt != MarketTime.MinValue)
                     {
                         dateSet.Add(dt);
@@ -96,8 +105,9 @@ namespace CarrotBacktesting.NET.Data
 
                 using var reader = CsvDataReader.Create(filePath);
 
-                int dateColIdx = reader.FindColumn(DefaultDataColumns.TimeCandidates);
-                if (dateColIdx == -1) continue;
+                int dtIdx = reader.FindColumn(DefaultDataColumns.DateTime, DefaultDataColumns.Date);
+                int tsIdx = reader.FindColumn(DefaultDataColumns.Timestamp);
+                if (tsIdx == -1 && dtIdx == -1) continue;
 
                 int fieldColIdx = reader.FindColumn(fieldName);
                 if (fieldColIdx == -1) continue;
@@ -106,7 +116,7 @@ namespace CarrotBacktesting.NET.Data
 
                 while (reader.Read())
                 {
-                    MarketTime rowDate = reader.ParseTime(dateColIdx, _sourceTimeZone);
+                    MarketTime rowDate = reader.ParseTime(dtIdx, tsIdx);
                     if (rowDate == MarketTime.MinValue) continue;
 
                     if (!allowNull && (reader.IsDBNull(fieldColIdx) || reader.GetFieldSpan(fieldColIdx).IsWhiteSpace()))

@@ -15,9 +15,9 @@ namespace CarrotBacktesting.NET.Data
         public const string Date = "date";
 
         /// <summary>
-        /// 默认时间列候选名称（按探测优先级排序：优先 datetime，次选 timestamp，兼容 date）。
+        /// 默认时间列候选名称（按探测优先级排序：优先 timestamp，次选 datetime，兼容 date）。
         /// </summary>
-        public static readonly string[] TimeCandidates = { DateTime, Timestamp, Date };
+        public static readonly string[] TimeCandidates = { Timestamp, DateTime, Date };
 
         /// <summary>
         /// 默认标的列候选名称（按探测优先级排序：优先 symbol，兼容 code）。

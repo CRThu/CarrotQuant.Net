@@ -291,5 +291,26 @@ namespace CarrotBackTesting.Net.UnitTest.Data
             var tbl = EventSourceFactory.Create(resolver, "csv_events_req", requiredFields: new HashSet<string> { "ratio" });
             Assert.AreEqual(1, tbl.Count);
         }
+
+        [TestMethod]
+        public void TestCsvEventSource_DualTimeColumns_TimestampFallbackToDateTime()
+        {
+            string tableDir = Path.Combine(_tempDir, "csv_events_dual_time");
+            Directory.CreateDirectory(tableDir);
+            long tsUtcMs = new DateTimeOffset(2025, 1, 2, 1, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            // 第 1 行 timestamp 与 datetime 同时存在 -> 优先 timestamp；
+            // 第 2 行 timestamp 为空且 datetime 有效 -> 必须安全回退至 datetime，不得误判为空或抛异常
+            File.WriteAllText(Path.Combine(tableDir, "data.csv"),
+                $"symbol,timestamp,datetime,note\n" +
+                $"sh.600000,{tsUtcMs},2025-01-02T09:30:00,from_ts\n" +
+                $"sh.600001,,2025-01-03T01:30:00,from_dt\n");
+
+            var resolver = new StorageResolver(_tempDir);
+            var tbl = EventSourceFactory.Create(resolver, "csv_events_dual_time");
+
+            Assert.AreEqual(2, tbl.Count);
+            Assert.AreEqual("from_ts", tbl[new MarketTime(2025, 1, 2, 1, 30, 0), "sh.600000"]!["note"]);
+            Assert.AreEqual("from_dt", tbl[new MarketTime(2025, 1, 3, 1, 30, 0), "sh.600001"]!["note"]);
+        }
     }
 }

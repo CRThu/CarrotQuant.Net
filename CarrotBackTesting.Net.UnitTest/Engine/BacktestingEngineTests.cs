@@ -853,7 +853,7 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
             {
                 InitialCash = 100_000.0,
                 SettleDays = 1,
-                TimeZoneId = "America/New_York",
+                TimeZone = "America/New_York",
                 DefaultExecutionPrice = ExecutionPriceType.Close
             };
             var broker = CreateBroker(brokerConfig);
@@ -1234,6 +1234,111 @@ namespace CarrotBackTesting.Net.UnitTest.Engine
                 out string? rejectReason);
             Assert.IsFalse(preFreezeResult);
             Assert.AreEqual("Order quantity must be positive.", rejectReason);
+        }
+
+        [TestMethod]
+        public void BacktestingEngine_BrokerInheritsPrimaryTimeZone_And_RespectsExplicitOverride()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"engine_tz_inherit_{Guid.NewGuid():N}");
+            try
+            {
+                string tsDir = Path.Combine(tempDir, "ashare.kline.1m");
+                Directory.CreateDirectory(tsDir);
+                File.WriteAllText(Path.Combine(tsDir, "metadata.json"), """
+                {
+                  "table_id": "ashare.kline.1m",
+                  "category": "timeseries",
+                  "format": "csv",
+                  "layout": "flat",
+                  "partition": "symbol",
+                  "timezone": "Asia/Shanghai",
+                  "schema": { "symbol": "String", "timestamp": "Int64", "open": "Float64", "high": "Float64", "low": "Float64", "close": "Float64", "volume": "Float64" }
+                }
+                """);
+                long ts0 = new DateTimeOffset(2025, 1, 1, 23, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(); // 2025-01-02 07:30 +08:00
+                long ts1 = new DateTimeOffset(2025, 1, 2, 7, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();  // 2025-01-02 15:00 +08:00
+                long ts2 = new DateTimeOffset(2025, 1, 3, 1, 30, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(); // 2025-01-03 09:30 +08:00
+                long ts3 = new DateTimeOffset(2025, 1, 3, 7, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();  // 2025-01-03 15:00 +08:00
+                File.WriteAllText(Path.Combine(tsDir, "sh.600000.csv"),
+                    "timestamp,open,high,low,close,volume\n" +
+                    $"{ts0},10,10,10,10,100000\n" +
+                    $"{ts1},11,11,11,11,100000\n" +
+                    $"{ts2},12,12,12,12,100000\n" +
+                    $"{ts3},13,13,13,13,100000\n");
+
+                // 1. 未显式配置 Broker.TimeZone：自动继承主表 Asia/Shanghai，且跨 UTC 零点不切虚假日终快照、HoldingDays 为 1 天
+                var cfgInherit = new SessionConfig
+                {
+                    Data = new DataConfig
+                    {
+                        Mounts = new List<string> { tempDir },
+                        Cache = new CacheConfig { Enabled = false },
+                        Timeseries = new List<TimeseriesConfig> { new() { TableId = "ashare.kline.1m", Primary = true } }
+                    },
+                    Broker = new BrokerConfig { InitialCash = 100_000.0, SettleDays = 1 }
+                };
+
+                var strategy = new CrossUtcDayStrategy();
+                var pipeline = StrategyPipeline.Sequential();
+                pipeline.Add(strategy);
+                using var engine = BacktestingEngine.Create(cfgInherit, pipeline: pipeline);
+                engine.Run();
+                var result = engine.Recorder.GetResult(Array.Empty<CarrotBacktesting.NET.Abstraction.Analysis.PositionSnapshot>());
+
+                Assert.IsNull(cfgInherit.Broker.TimeZone, "继承时不得原地篡改入参 BrokerConfig");
+                Assert.AreEqual(TimeZoneInfo.FindSystemTimeZoneById("Asia/Shanghai"), engine.ExchangeTimeZone);
+                Assert.AreEqual(1, result.ClosedTrades.Count);
+                Assert.AreEqual(1, result.ClosedTrades[0].HoldingSteps, "北京时间 2025-01-02 买入至 2025-01-03 卖出，持仓天数应为 1 天");
+                Assert.AreEqual(2, result.DailySnapshots.Count, "跨 UTC 零点同一北京交易日不得切出多余快照，仅应有 2025-01-02 与 2025-01-03 两日快照");
+                Assert.AreEqual(OrderStatus.Submitted, strategy.DayOrderStatusAtStep1, "跨 UTC 零点但同属北京时间 2025-01-02 时，Day 挂单不得撤销");
+                Assert.AreEqual(OrderStatus.Canceled, strategy.DayOrderStatusAtStep2, "跨过北京时间 2025-01-03 零点后，Day 挂单必须准时自动撤销");
+
+                // 2. 显式配置 Broker.TimeZone = "UTC"：不得被主表时区覆盖
+                var cfgExplicit = new SessionConfig
+                {
+                    Data = new DataConfig
+                    {
+                        Mounts = new List<string> { tempDir },
+                        Cache = new CacheConfig { Enabled = false },
+                        Timeseries = new List<TimeseriesConfig> { new() { TableId = "ashare.kline.1m", Primary = true } }
+                    },
+                    Broker = new BrokerConfig { InitialCash = 100_000.0, TimeZone = "UTC" }
+                };
+                using var engineExplicit = BacktestingEngine.Create(cfgExplicit, pipeline: StrategyPipeline.Sequential());
+                Assert.AreEqual("UTC", cfgExplicit.Broker.TimeZone);
+                Assert.AreEqual(TimeZoneInfo.Utc, engineExplicit.ExchangeTimeZone);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        private sealed class CrossUtcDayStrategy : StrategyBase
+        {
+            private int _step;
+            private long _dayOrderId;
+            public OrderStatus DayOrderStatusAtStep1 { get; private set; }
+            public OrderStatus DayOrderStatusAtStep2 { get; private set; }
+
+            public override void OnUpdate(IEngineContext context)
+            {
+                if (_step == 0)
+                {
+                    context.Buy("sh.600000", 100m);
+                    _dayOrderId = context.Broker.SubmitOrder(new OrderRequest("sh.600000", OrderDirection.Buy, OrderType.Limit, 5.0, 100m, TimeInForce: TimeInForce.Day));
+                }
+                else if (_step == 1)
+                {
+                    DayOrderStatusAtStep1 = context.Broker.GetOrderStatus(_dayOrderId);
+                }
+                else if (_step == 2)
+                {
+                    DayOrderStatusAtStep2 = context.Broker.GetOrderStatus(_dayOrderId);
+                    context.Sell("sh.600000", 100m);
+                }
+                _step++;
+            }
         }
     }
 }

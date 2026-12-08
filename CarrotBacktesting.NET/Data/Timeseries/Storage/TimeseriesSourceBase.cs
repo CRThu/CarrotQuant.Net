@@ -18,7 +18,6 @@ namespace CarrotBacktesting.NET.Data
         protected readonly string _tableId;
         protected readonly MarketTime? _startDate;
         protected readonly MarketTime? _endDate;
-        protected readonly TimeZoneInfo? _sourceTimeZone;
         protected List<string> _symbols = new();
         protected Dictionary<string, int>? _symbolMap;
         protected List<MarketTime> _tradeDates = new();
@@ -36,29 +35,19 @@ namespace CarrotBacktesting.NET.Data
         public IReadOnlyList<MarketTime> TradeDates => _tradeDates;
 
         /// <summary>
-        /// 数据源配置的时区信息（若未配置则为 null）。
-        /// </summary>
-        public TimeZoneInfo? SourceTimeZone => _sourceTimeZone;
-
-        /// <summary>
         /// 核心受保护构造函数，接收不可变表元数据与统一调度器。
         /// </summary>
         protected TimeseriesSourceBase(
             TableMetadata metadata,
             IStorageResolver resolver,
             MarketTime? startDate = null,
-            MarketTime? endDate = null,
-            string? timeZone = null)
+            MarketTime? endDate = null)
         {
             _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
             _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
             _tableId = metadata.TableId;
             _startDate = startDate;
             _endDate = endDate;
-            if (!string.IsNullOrWhiteSpace(timeZone))
-            {
-                _sourceTimeZone = TimeZoneInfo.FindSystemTimeZoneById(timeZone);
-            }
         }
 
 
